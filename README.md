@@ -4,6 +4,8 @@ Live noise and interference removal for received HF voice (SSB/AM): audio
 from the radio goes into a sound card, cleaned audio comes out of your
 speakers or headphones.
 
+![HAM QRM Remover main window](assets/main_window.png)
+
 ## What it removes
 
 | Disturbance | Stage |
