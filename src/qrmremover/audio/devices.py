@@ -24,15 +24,17 @@ def rescan() -> None:
     sd._initialize()
 
 
+# On Windows PortAudio lists every card once per host API (MME, DirectSound,
+# WASAPI, WDM-KS). Only DirectSound is offered there: full names (MME cuts them
+# at 31 characters) and it resamples, unlike WASAPI shared mode.
+_PREFERRED_HOST_API = "Windows DirectSound"
+
+
 def _list(channels: str, nodes: list) -> list[Device]:
     apis = sd.query_hostapis()
-    devices = []
-    for index, info in enumerate(sd.query_devices()):
-        if info[channels] > 0:
-            name = info["name"]
-            if len(apis) > 1:  # Windows lists every card once per API
-                name = f"{name} [{apis[info['hostapi']]['name']}]"
-            devices.append(Device(name, portaudio=index))
+    found = [(i, d) for i, d in enumerate(sd.query_devices()) if d[channels] > 0]
+    preferred = [(i, d) for i, d in found if apis[d["hostapi"]]["name"] == _PREFERRED_HOST_API]
+    devices = [Device(d["name"], portaudio=i) for i, d in preferred or found]
     devices += [Device(f"PipeWire: {n.description}", pipewire=n) for n in nodes]
     return devices
 
