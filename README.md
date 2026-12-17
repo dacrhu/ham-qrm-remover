@@ -1,0 +1,83 @@
+# HAM QRM Remover
+
+Live noise and interference removal for received HF voice (SSB/AM): audio
+from the radio goes into a sound card, cleaned audio comes out of your
+speakers or headphones.
+
+## What it removes
+
+| Disturbance | Stage |
+|---|---|
+| Electrical clicks, ignition pulses, short static spikes | **Impulse blanker**: detects what speech cannot predict and re-synthesises those samples |
+| Lightning crashes | **Static crash limiter**: ducks bursts that are louder than recent speech and spectrally flat |
+| Hiss, atmospheric and steady electrical noise | **Noise reduction** (MMSE log-spectral amplitude) |
+| Carriers, whistles, switching-supply tones | **Auto notch** (needs about 1.5 s to lock on) |
+| Everything outside the voice passband | Adjustable low/high cut |
+
+## Download
+
+Ready-made binaries are attached to every
+[GitHub Release](https://github.com/dacrhu/ham-qrm-remover/releases):
+
+- **Linux**: `HAM_QRM_Remover-x86_64.AppImage` (`chmod +x`, then run; needs glibc 2.39 or newer)
+- **Windows**: `HAM_QRM_Remover-windows-x86_64.zip` (unzip, run `ham-qrm-remover.exe`)
+- **macOS** (Apple Silicon): `HAM_QRM_Remover-macos-arm64.zip` (ad-hoc signed, so the
+  first launch needs right-click, Open)
+
+The Windows and macOS builds are only smoke-tested in CI, not on real hardware yet.
+
+## Install from source
+
+Python 3.11 or newer.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e .
+.venv/bin/ham-qrm-remover
+```
+
+On Linux PortAudio must be installed (Fedora: `portaudio`, Debian/Ubuntu:
+`libportaudio2`); `pactl` enables picking PipeWire sources and sinks by name.
+
+Windows and macOS should work the same way (`.venv\Scripts\...` on Windows;
+the `sounddevice` package ships PortAudio there), but **have not been tested
+yet**. macOS will ask for microphone permission.
+
+## Use
+
+1. Choose **Radio audio in** and **Listen on**, then press **Start**.
+   Do not listen on a device that feeds back into the input.
+2. Keep the input peak below 0 dBFS; around -10 dBFS is a good level.
+3. Noise profile: tune so that only noise is heard (between transmissions),
+   press **Learn noise**. The profile is stored and reused. Untick **Use
+   learned profile** to go back to the continuous estimate, which learns the
+   noise from the live signal on its own.
+4. **Space** toggles bypass, for comparison with the original. **N** plays only
+   what is being removed; if you can follow the speech there, the filtering
+   is too strong.
+
+Tuning: more **Depth** removes more noise but sounds more processed. If
+voices crackle, raise the blanker threshold.
+
+The radio's own noise blanker works on the wideband signal and handles
+impulses better than anything after the SSB filter can; use both.
+
+## Recordings
+
+```bash
+.venv/bin/ham-qrm-remover process in.wav out.wav --learn 2 --depth 18
+```
+
+`--learn 2` takes the noise profile from the first two seconds.
+`--list-devices` prints the available sound devices.
+
+## Development
+
+```bash
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python -m pytest
+```
+
+## License
+
+[MIT](LICENSE)

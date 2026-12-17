@@ -1,0 +1,124 @@
+name: Build AppImage
+
+# Builds the self-contained Linux AppImage (see packaging/build_appimage.sh)
+# and attaches it to the GitHub Release for the pushed tag.
+# workflow_dispatch is there for a manual "does the build still work" check.
+on:
+  push:
+    tags:
+      - "*" # bare semver tags (e.g. "0.1.0"), no "v" prefix
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to upload the built AppImage as a release asset
+
+jobs:
+  # Tag pushes can't be filtered by branch in "on:", so it's checked here:
+  # nothing is built (or released) from a commit which isn't on main.
+  check-branch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check that this commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main, not building it."
+            exit 1
+          }
+
+  build-appimage:
+    needs: check-branch
+    # Pinned (not ubuntu-latest) on purpose: the AppImage bundles libportaudio
+    # copied from this runner, so the runner's glibc is the minimum glibc of
+    # every system the AppImage runs on. 24.04 has glibc 2.39.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history + tags for the release notes
+
+      - name: Install system packages
+        # libegl1/libgl1/libxkbcommon0: PySide6/Qt6 needs them even under the
+        # "offscreen" platform plugin. libportaudio2: bundled into the AppImage.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl libegl1 libgl1 libxkbcommon0 libportaudio2
+
+      - name: Install appimagetool
+        # Runners have no FUSE, so appimagetool (itself an AppImage) is run
+        # via its extracted AppRun.
+        run: |
+          curl -fL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          ( cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null )
+          sudo ln -s /tmp/squashfs-root/AppRun /usr/local/bin/appimagetool
+
+      - name: Build the AppImage
+        run: ./packaging/build_appimage.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # authenticated API calls: no rate-limit 403s
+
+      - name: Check the bundled libraries' glibc requirement
+        # Fail the build if anything in the AppDir needs a newer glibc than
+        # the oldest system we promise to run on.
+        run: |
+          max="2.39"
+          bad=0
+          while IFS= read -r f; do
+            v="$(objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
+            [ -z "$v" ] && continue
+            if [ "$(printf '%s\n%s\n' "$v" "$max" | sort -V | tail -1)" != "$max" ]; then
+              echo "ERROR: $f needs GLIBC_$v (newer than $max)" >&2
+              bad=1
+            fi
+          done < <(find packaging/build/AppDir -type f \( -name '*.so' -o -name '*.so.*' \))
+          [ "$bad" -eq 0 ] && echo "All bundled libraries need glibc <= $max"
+          exit "$bad"
+
+      - name: Remove the runner's own PortAudio
+        # So the smoke test proves the bundled PortAudio fallback works.
+        run: sudo apt-get remove -y libportaudio2
+
+      - name: Smoke test
+        # Runs the built AppImage headlessly and checks that it starts and
+        # that the bundled PortAudio loads.
+        run: |
+          chmod +x dist/HAM_QRM_Remover-x86_64.AppImage
+          export QT_QPA_PLATFORM=offscreen
+          set +e
+          # --appimage-extract-and-run: no FUSE on the runner.
+          output="$(dist/HAM_QRM_Remover-x86_64.AppImage --appimage-extract-and-run --smoke-test 2>&1)"
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 0 ]; then
+            echo "ERROR: smoke test exited with status $status" >&2
+            exit 1
+          fi
+          echo "$output" | grep -q "PortAudio: loaded" || {
+            echo "ERROR: smoke test did not report 'PortAudio: loaded'" >&2
+            exit 1
+          }
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HAM_QRM_Remover-x86_64.AppImage
+          path: dist/HAM_QRM_Remover-x86_64.AppImage
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        # Notes come from the commit log between the previous tag and this one.
+        run: |
+          bash packaging/generate_release_notes.sh
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md || true
+          fi
+          gh release upload "${GITHUB_REF_NAME}" dist/HAM_QRM_Remover-x86_64.AppImage --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

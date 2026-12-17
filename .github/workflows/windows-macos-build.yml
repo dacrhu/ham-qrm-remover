@@ -1,0 +1,214 @@
+name: Build Windows & macOS
+
+# Builds Windows and macOS packages with PyInstaller (packaging/qrmremover.spec)
+# and attaches them to the same GitHub Release the AppImage build uses.
+# Separate from appimage.yml so the Linux build can't regress. Each job
+# creates-or-edits the release itself; a lost `create` race is guarded with
+# `|| true` and the following `upload --clobber` still succeeds.
+on:
+  push:
+    tags:
+      - "*" # bare semver tags, no "v" prefix -- matches appimage.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-macos-build-${{ github.ref }}
+  cancel-in-progress: false # never cancel a release mid-upload
+
+jobs:
+  check-branch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check that this commit is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main, not building it."
+            exit 1
+          }
+
+  build-windows:
+    needs: check-branch
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install project + build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pyinstaller pyinstaller-hooks-contrib Pillow
+
+      - name: Generate Windows icon
+        run: python packaging/make_ico.py
+
+      - name: Build with PyInstaller
+        run: pyinstaller packaging/qrmremover.spec --noconfirm --clean
+
+      - name: Verify build
+        shell: pwsh
+        run: |
+          $exe = "dist/ham-qrm-remover/ham-qrm-remover.exe"
+          if (-not (Test-Path $exe)) { Write-Error "$exe not found"; exit 1 }
+          Write-Host "OK: $exe ($([math]::Round((Get-Item $exe).Length / 1MB, 1)) MB)"
+
+      - name: Smoke test
+        # Runs the packaged exe headlessly: proves the PyInstaller bundle
+        # (imports, Qt plugins, PortAudio) works at all.
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $output = & "dist/ham-qrm-remover/ham-qrm-remover.exe" --smoke-test 2>&1 | Out-String
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "smoke test exited with code $LASTEXITCODE"
+            exit 1
+          }
+          if ($output -notmatch "PortAudio: loaded") {
+            Write-Error "smoke test did not report 'PortAudio: loaded'"
+            exit 1
+          }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/ham-qrm-remover -DestinationPath dist/HAM_QRM_Remover-windows-x86_64.zip
+          Write-Host "Archive: $([math]::Round((Get-Item dist/HAM_QRM_Remover-windows-x86_64.zip).Length / 1MB, 1)) MB"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HAM_QRM_Remover-windows-x86_64
+          path: dist/HAM_QRM_Remover-windows-x86_64.zip
+          retention-days: 30
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          bash packaging/generate_release_notes.sh
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md || true
+          fi
+          gh release upload "${GITHUB_REF_NAME}" dist/HAM_QRM_Remover-windows-x86_64.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build-macos:
+    needs: check-branch
+    name: macOS Apple Silicon
+    # Apple Silicon only: the Intel runner pool has long queues.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install project + build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pyinstaller pyinstaller-hooks-contrib
+
+      - name: Generate macOS icon
+        run: ./packaging/make_icns.sh
+
+      - name: Build with PyInstaller
+        run: pyinstaller packaging/qrmremover.spec --noconfirm --clean
+
+      - name: Verify build
+        run: |
+          app="dist/HAM QRM Remover.app/Contents/MacOS/ham-qrm-remover"
+          [ -f "$app" ] || { echo "ERROR: $app not found"; exit 1; }
+          echo "OK: $app ($(du -sh "$app" | cut -f1))"
+
+      - name: Re-sign bundle ad-hoc
+        # Every dylib gets a fresh ad-hoc signature, then the whole bundle is
+        # re-signed with packaging/macos-entitlements.plist (kept comment-free:
+        # AMFI's XML parser is stricter than normal tooling). Entitlements:
+        #   - disable-library-validation: lets the hardened-runtime launcher
+        #     load the ad-hoc-signed dylibs bundled alongside it.
+        #   - allow-jit / allow-unsigned-executable-memory: Qt's QML/V8
+        #     engines JIT at runtime.
+        run: |
+          BUNDLE="dist/HAM QRM Remover.app"
+          # PySide6's Qt tool apps have self-referential symlinks that make
+          # `codesign --deep` fail; this app uses none of them.
+          find "$BUNDLE/Contents" \( -name "*__dot__app" -o -name "*.app" \) -path "*PySide6*" -prune \
+            -exec rm -rf {} + 2>/dev/null || true
+          find "$BUNDLE" -type f \( -name "*.dylib" -o -name "*.so" \) \
+            -exec codesign --remove-signature {} \; 2>/dev/null || true
+          find "$BUNDLE" -type f \( -name "*.dylib" -o -name "*.so" \) \
+            -exec codesign --force --sign - {} \;
+          codesign --remove-signature "$BUNDLE" 2>/dev/null || true
+          codesign --force --sign - --options=runtime --deep \
+            --entitlements packaging/macos-entitlements.plist \
+            "$BUNDLE"
+          echo "--- bundle signature verification ---"
+          codesign -dv --entitlements - "$BUNDLE" 2>&1 | head -20
+
+      - name: Smoke test
+        run: |
+          export QT_QPA_PLATFORM=offscreen
+          set +e
+          output="$("dist/HAM QRM Remover.app/Contents/MacOS/ham-qrm-remover" --smoke-test 2>&1)"
+          status=$?
+          set -e
+          echo "$output"
+          if [ "$status" -ne 0 ]; then
+            echo "ERROR: smoke test exited with status $status" >&2
+            exit 1
+          fi
+          echo "$output" | grep -q "PortAudio: loaded" || {
+            echo "ERROR: smoke test did not report 'PortAudio: loaded'" >&2
+            exit 1
+          }
+
+      - name: Zip
+        run: |
+          cd dist
+          # -y keeps symlinks (Qt frameworks' Versions/Current).
+          zip -ry HAM_QRM_Remover-macos-arm64.zip "HAM QRM Remover.app"
+          echo "Archive: $(du -sh HAM_QRM_Remover-macos-arm64.zip | cut -f1)"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HAM_QRM_Remover-macos-arm64
+          path: dist/HAM_QRM_Remover-macos-arm64.zip
+          retention-days: 30
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          bash packaging/generate_release_notes.sh
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release edit "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md || true
+          fi
+          gh release upload "${GITHUB_REF_NAME}" dist/HAM_QRM_Remover-macos-arm64.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

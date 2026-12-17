@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- HAM QRM Remover icon: a noisy waveform cleaned into a smooth voice envelope. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="48" fill="#2c3e50"/>
+  <!-- noise: jagged grey trace -->
+  <polyline fill="none" stroke="#7f8c8d" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"
+    points="24,128 36,96 46,160 56,84 66,172 76,104 86,150 96,92 106,164 116,112"/>
+  <!-- cleaned voice: smooth orange wave -->
+  <path fill="none" stroke="#e67e22" stroke-width="12" stroke-linecap="round"
+    d="M116,128 C136,60 156,60 166,128 S196,196 216,128 L232,128"/>
+  <!-- strike-through mark for "remover" -->
+  <circle cx="64" cy="212" r="8" fill="#ecf0f1"/>
+  <rect x="84" y="204" width="34" height="16" rx="8" fill="#ecf0f1"/>
+</svg>

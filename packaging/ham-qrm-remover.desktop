@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=HAM QRM Remover
+GenericName=Noise and interference remover
+Comment=Live noise and interference removal for received HF voice
+Exec=ham-qrm-remover
+Icon=ham-qrm-remover
+Categories=HamRadio;AudioVideo;Audio;
+Terminal=false
+StartupNotify=true

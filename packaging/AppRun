@@ -1,0 +1,29 @@
+#!/bin/bash
+# AppImage entry point for HAM QRM Remover. Points the bundled interpreter at
+# the bundled PortAudio (see src/qrmremover/audio/__init__.py for why an env
+# var is needed) and at PySide6's own Qt platform plugins.
+
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${0}")")"
+export APPDIR="${APPDIR:-${HERE}}"
+
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib:${LD_LIBRARY_PATH:-}"
+
+if [ -f "${APPDIR}/usr/lib/libportaudio.so.2" ]; then
+    export QRMREMOVER_BUNDLED_PORTAUDIO="${APPDIR}/usr/lib/libportaudio.so.2"
+fi
+
+pyside_qt_dir="$(find "${APPDIR}/usr" -maxdepth 6 -type d -path '*/PySide6/Qt/plugins' -print -quit || true)"
+if [ -n "${pyside_qt_dir}" ]; then
+    export QT_PLUGIN_PATH="${pyside_qt_dir}"
+    export QT_QPA_PLATFORM_PLUGIN_PATH="${pyside_qt_dir}/platforms"
+fi
+
+python_bin="$(find "${APPDIR}/usr/bin" -maxdepth 1 -type f -name 'python3*' -print -quit || true)"
+if [ -z "${python_bin}" ]; then
+    echo "AppRun: no bundled python3* interpreter found under ${APPDIR}/usr/bin" >&2
+    exit 1
+fi
+
+exec "${python_bin}" -m qrmremover.app "$@"
