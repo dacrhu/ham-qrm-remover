@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
                      3, 12, 0.5, "×")
         layout.addWidget(self._check("Static crash limiter", "crash_limiter"))
         self._slider(layout, "Above speech peaks", "crash_threshold_db", 0, 18, 1, "dB")
+        layout.addWidget(self._check("Buzz gate (50/60 Hz pulsed noise)", "periodic_gate"))
         layout.addWidget(self._check("Auto notch (carriers, whistles)", "auto_notch"))
         layout.addStretch()
         return group

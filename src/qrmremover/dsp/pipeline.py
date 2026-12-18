@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from qrmremover.dsp.blanker import ImpulseBlanker
+from qrmremover.dsp.periodic import PeriodicGate
 from qrmremover.dsp.resample import FACTOR, PROCESS_RATE, Decimator, Interpolator
 from qrmremover.dsp.spectral import AutoNotch, CrashLimiter, LogSpectralGain, NoiseTracker
 
@@ -30,6 +31,7 @@ class Settings:
     blanker_threshold: float = 7.0
     crash_limiter: bool = True
     crash_threshold_db: float = 6.0
+    periodic_gate: bool = True  # flatten mains-synchronous noise bursts
     noise_reduction: bool = True
     reduction_db: float = 15.0
     use_profile: bool = False  # learned profile instead of the live tracker
@@ -57,6 +59,7 @@ class Pipeline:
         self._dry = np.zeros(LATENCY)
 
         self.blanker = ImpulseBlanker(HOP)
+        self.periodic = PeriodicGate()
         self.tracker = NoiseTracker()
         self.gain = LogSpectralGain()
         self.notch = AutoNotch(BINS)
@@ -118,6 +121,8 @@ class Pipeline:
 
         self.blanker.threshold = s.blanker_threshold
         samples = self.blanker.process(self._down(block), s.blanker)
+        if s.periodic_gate:
+            samples = self.periodic.process(samples)
         wet = self._up(self._spectral(samples))
 
         if s.bypass:

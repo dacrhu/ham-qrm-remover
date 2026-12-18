@@ -28,7 +28,7 @@ def noise(n: int, level: float = 0.03, seed: int = 1) -> np.ndarray:
 
 def only(**on) -> Pipeline:
     off = dict(blanker=False, crash_limiter=False, noise_reduction=False,
-               auto_notch=False, low_cut=0.0, high_cut=6000.0)
+               auto_notch=False, periodic_gate=False, low_cut=0.0, high_cut=6000.0)
     return Pipeline(Settings(**{**off, **on}))
 
 
@@ -140,3 +140,23 @@ def test_output_fifo_prefills_and_trims():
     for _ in range(LIMIT // BLOCK + 1):
         fifo.write(block)
     assert fifo.dropouts >= 1
+
+
+def buzz(n: int, hz: float = 50.0, duty: float = 0.2, level: float = 0.1, seed: int = 3):
+    """Noise that is only on for `duty` of every period."""
+    t = np.arange(n) / FS
+    on = (t * hz) % 1.0 < duty
+    return level * on * np.random.default_rng(seed).standard_normal(n)
+
+
+def test_periodic_gate_flattens_buzz() -> None:
+    n = 6 * FS
+    x = buzz(n) + noise(n, 0.01, seed=5)
+
+    def modulation(y: np.ndarray) -> float:
+        env = np.sqrt((y[2 * FS :][: 4 * FS // 48 * 48].reshape(-1, 48) ** 2).mean(1))
+        return env.std() / env.mean()
+
+    off = process_array(x, Pipeline(Settings(periodic_gate=False)))
+    on = process_array(x, Pipeline(Settings(periodic_gate=True)))
+    assert modulation(on) < 0.5 * modulation(off)

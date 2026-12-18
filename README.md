@@ -12,6 +12,7 @@ speakers or headphones.
 |---|---|
 | Electrical clicks, ignition pulses, short static spikes | **Impulse blanker**: detects what speech cannot predict and re-synthesises those samples |
 | Lightning crashes | **Static crash limiter**: ducks bursts that are louder than recent speech and spectrally flat |
+| Mains-synchronous buzz (50/60/100/120 Hz pulsed noise from power supplies, LED drivers, dimmers) | **Buzz gate**: learns the period and burst shape, flattens the bursts before noise reduction |
 | Hiss, atmospheric and steady electrical noise | **Noise reduction** (MMSE log-spectral amplitude) |
 | Carriers, whistles, switching-supply tones | **Auto notch** (needs about 1.5 s to lock on) |
 | Everything outside the voice passband | Adjustable low/high cut |
