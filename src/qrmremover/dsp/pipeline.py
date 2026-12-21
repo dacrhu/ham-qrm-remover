@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from qrmremover.dsp.blanker import ImpulseBlanker
+from qrmremover.dsp.leveler import Leveler
 from qrmremover.dsp.periodic import PeriodicGate
 from qrmremover.dsp.resample import FACTOR, PROCESS_RATE, Decimator, Interpolator
 from qrmremover.dsp.spectral import AutoNotch, CrashLimiter, LogSpectralGain, NoiseTracker
@@ -39,6 +41,8 @@ class Settings:
     auto_notch: bool = True
     low_cut: float = 200.0
     high_cut: float = 3000.0
+    leveler: bool = False  # anti-fading: hold the speech level steady
+    leveler_db: float = 12.0  # largest boost or cut
     contour_db: float = 0.0  # peak (+) or dip (-) around contour_hz
     contour_hz: float = 1500.0
     contour_width: float = 1.5  # octaves
@@ -85,6 +89,7 @@ class Pipeline:
         self.tracker = NoiseTracker()
         self.gain = LogSpectralGain()
         self.notch = AutoNotch(BINS)
+        self.leveler = Leveler()
         voice = slice(*np.searchsorted(self.freqs, (300, 2700)))
         self.crash = CrashLimiter(voice)
 
@@ -92,6 +97,7 @@ class Pipeline:
         self._eq = np.ones(BINS)
 
         self._learn_left = 0
+        self._learn_total = 1
         self._learned: list[np.ndarray] = []
 
     # -- noise profile -----------------------------------------------------
@@ -100,11 +106,16 @@ class Pipeline:
         """Collect the noise profile from the next `seconds` of live input.
         Call it while nobody is talking on the frequency."""
         self._learned = []
-        self._learn_left = int(seconds * PROCESS_RATE / HOP)
+        self._learn_total = self._learn_left = int(seconds * PROCESS_RATE / HOP)
 
     @property
     def learning(self) -> bool:
         return self._learn_left > 0
+
+    @property
+    def learn_progress(self) -> float:
+        """0 to 1 while the noise profile is being learned."""
+        return 1.0 - self._learn_left / self._learn_total
 
     def _learn(self, power: np.ndarray) -> None:
         self._learned.append(power)
@@ -196,6 +207,10 @@ class Pipeline:
         if s.auto_notch:
             mask = mask * notch
 
+        # Anti-fading: measure the cleaned speech before tone and gain.
+        if not s.removed_only:
+            mask = mask * self._level(s, power, noise, mask)
+
         # The EQ comes last, after the noise reduction, so it does not boost
         # what was just removed. Not in the removed-only monitor.
         if not s.removed_only:
@@ -208,6 +223,18 @@ class Pipeline:
         out = self._overlap[:HOP].copy()
         self._overlap = np.concatenate((self._overlap[HOP:], np.zeros(HOP)))
         return out
+
+    def _level(self, s: Settings, power: np.ndarray, noise: np.ndarray,
+               mask: np.ndarray) -> float:
+        inside = passband(self.freqs, s.low_cut, s.high_cut) > 0.5
+        if not inside.any():
+            return 1.0
+        # Mean square of the frame's samples (Parseval, sqrt-Hann window).
+        level = 4 * float(np.sum(power[inside] * mask[inside] ** 2)) / FRAME**2
+        snr = float(np.sum(power[inside]) / (np.sum(noise[inside]) + 1e-12))
+        gain = self.leveler(10 * math.log10(level + 1e-12), 10 * math.log10(snr + 1e-12),
+                            s.leveler_db)
+        return gain if s.leveler else 1.0
 
     def _equalizer(self, s: Settings) -> np.ndarray:
         key = (s.contour_db, s.contour_hz, s.contour_width, s.treble_db)

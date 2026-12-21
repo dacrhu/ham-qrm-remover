@@ -184,3 +184,28 @@ def test_treble_shelf_lifts_highs_not_lows():
         flat = tone_level_db(process_array(x, only()), hz)
         lifted = tone_level_db(process_array(x, only(treble_db=6.0)), hz)
         assert lifted - flat == pytest.approx(expected, abs=1.0)
+
+
+def fading(n: int) -> np.ndarray:
+    """Slow, irregular QSB: 25 dB deep, 0.15 Hz (a 7 s period)."""
+    t = np.arange(n) / FS
+    return 10 ** (-25 / 20 * (0.5 - 0.5 * np.sin(2 * np.pi * 0.15 * t)))
+
+
+def level_swing_db(x: np.ndarray) -> float:
+    """Spread of the per-second peak level (speech has gaps), in dB."""
+    peaks = np.abs(x[: len(x) // FS * FS]).reshape(-1, FS).max(axis=1)[2:]  # skip settling
+    return 20 * np.log10(peaks.max() / peaks.min())
+
+
+def test_leveler_flattens_fading_without_lifting_noise():
+    n = 20 * FS
+    x = 2 * speech(20) * fading(n) + noise(n, 0.0005)
+    off = process_array(x, only(leveler=False))
+    on = process_array(x, only(leveler=True, leveler_db=24.0))
+    assert level_swing_db(on) < 0.5 * level_swing_db(off)
+
+    # A pause with nothing but noise must not be boosted.
+    pause = noise(10 * FS, 0.003)
+    quiet = process_array(np.concatenate((2 * speech(10), pause)), only(leveler=True))
+    assert np.sqrt(np.mean(quiet[-3 * FS:] ** 2)) < 2 * 0.003
