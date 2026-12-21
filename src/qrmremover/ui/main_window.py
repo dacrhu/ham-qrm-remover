@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from qrmremover.audio import devices
 from qrmremover.audio.engine import Engine
 from qrmremover.dsp.pipeline import Pipeline, Settings
+from qrmremover.ui.glyphs import Glyph
 from qrmremover.ui.spectrum import SpectrumWidget
 
 
@@ -41,6 +42,7 @@ class MainWindow(QMainWindow):
         self.pipeline.load_profile(profile_path())
         self.engine = Engine(self.pipeline)
         self._checks: dict[str, QCheckBox] = {}
+        self._glyphs: list[Glyph] = []
         self._was_learning = False
 
         central = QWidget()
@@ -56,10 +58,18 @@ class MainWindow(QMainWindow):
         self.level.setFormat("input peak %v dBFS")
         layout.addWidget(self.level)
 
+        # Numbered along the signal path; columns only save space.
         columns = QHBoxLayout()
-        columns.addWidget(self._build_noise())
-        columns.addWidget(self._build_interference())
-        columns.addWidget(self._build_audio())
+        for groups in (
+            (self._build_interference(),),
+            (self._build_passband(), self._build_noise()),
+            (self._build_tone(), self._build_output()),
+        ):
+            column = QVBoxLayout()
+            for group in groups:
+                column.addWidget(group)
+            column.addStretch()
+            columns.addLayout(column, stretch=1)
         layout.addLayout(columns)
 
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._checks["bypass"].toggle)
@@ -99,73 +109,116 @@ class MainWindow(QMainWindow):
             index = combo.findText(self.store.value(key, "", str))
             combo.setCurrentIndex(max(index, 0))
 
-    def _check(self, label: str, name: str) -> QCheckBox:
+    def _glyph(self, kind: str, gate: str | None = None) -> Glyph:
+        glyph = Glyph(kind, self.pipeline.settings, gate)
+        self._glyphs.append(glyph)
+        return glyph
+
+    def _refresh_glyphs(self) -> None:
+        for glyph in self._glyphs:
+            glyph.update()
+
+    def _check(self, layout, label: str, name: str) -> QCheckBox:
         box = QCheckBox(label)
         box.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Space is the bypass key
         box.setChecked(getattr(self.pipeline.settings, name))
-        box.toggled.connect(lambda on: setattr(self.pipeline.settings, name, on))
+
+        def toggled(on: bool) -> None:
+            setattr(self.pipeline.settings, name, on)
+            self._refresh_glyphs()
+
+        box.toggled.connect(toggled)
         self._checks[name] = box
+        row = QHBoxLayout()
+        row.addWidget(self._glyph(name, gate=name))
+        row.addWidget(box, stretch=1)
+        layout.addLayout(row)
         return box
 
     def _slider(self, layout, label: str, name: str, low: float, high: float,
-                step: float, unit: str) -> None:
-        text = QLabel()
+                step: float, unit: str, gate: str | None = None) -> None:
+        title = QLabel(label)
+        value = QLabel()
+        value.setAlignment(Qt.AlignmentFlag.AlignRight)
         slider = QSlider(Qt.Orientation.Horizontal)
         slider.setRange(round(low / step), round(high / step))
         slider.setValue(round(getattr(self.pipeline.settings, name) / step))
 
         def changed(position: int) -> None:
             setattr(self.pipeline.settings, name, position * step)
-            text.setText(f"{label}: {position * step:g} {unit}")
+            value.setText(f"{position * step:g} {unit}")
+            self._refresh_glyphs()
 
         slider.valueChanged.connect(changed)
         changed(slider.value())
-        layout.addWidget(text)
-        layout.addWidget(slider)
+        head = QHBoxLayout()
+        head.addWidget(title)
+        head.addWidget(value)
+        column = QVBoxLayout()
+        column.setSpacing(0)
+        column.addLayout(head)
+        column.addWidget(slider)
+        row = QHBoxLayout()
+        row.addWidget(self._glyph(name, gate))
+        row.addLayout(column, stretch=1)
+        layout.addLayout(row)
+
+    def _group(self, title: str) -> tuple[QGroupBox, QVBoxLayout]:
+        group = QGroupBox(title)
+        layout = QVBoxLayout(group)
+        layout.setSpacing(4)
+        return group, layout
+
+    def _build_interference(self) -> QGroupBox:
+        group, layout = self._group("1 · Interference")
+        self._check(layout, "Impulse blanker", "blanker")
+        self._slider(layout, "Threshold (lower = stronger)", "blanker_threshold",
+                     3, 12, 0.5, "×", gate="blanker")
+        self._check(layout, "Static crash limiter", "crash_limiter")
+        self._slider(layout, "Above speech peaks", "crash_threshold_db", 0, 18, 1, "dB",
+                     gate="crash_limiter")
+        self._check(layout, "Buzz gate (50/60 Hz pulsed noise)", "periodic_gate")
+        self._check(layout, "Auto notch (carriers, whistles)", "auto_notch")
+        return group
+
+    def _build_passband(self) -> QGroupBox:
+        group, layout = self._group("2 · Passband")
+        self._slider(layout, "Low cut", "low_cut", 0, 800, 50, "Hz")
+        self._slider(layout, "High cut", "high_cut", 1800, 5000, 100, "Hz")
+        return group
 
     def _build_noise(self) -> QGroupBox:
-        group = QGroupBox("Noise")
-        layout = QVBoxLayout(group)
-        layout.addWidget(self._check("Noise reduction", "noise_reduction"))
-        self._slider(layout, "Depth", "reduction_db", 0, 30, 1, "dB")
+        group, layout = self._group("3 · Noise reduction")
+        self._check(layout, "Noise reduction", "noise_reduction")
+        self._slider(layout, "Depth", "reduction_db", 0, 30, 1, "dB", gate="noise_reduction")
         self.learn_button = QPushButton("Learn noise (2 s)", clicked=self._learn)
         self.learn_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.learn_button.setToolTip("Press while only noise is on the frequency")
         self.learn_button.setEnabled(False)
         layout.addWidget(self.learn_button)
-        layout.addWidget(self._check("Use learned profile", "use_profile"))
-        layout.addWidget(self._check("Profile follows noise level", "follow_level"))
+        self._check(layout, "Use learned profile", "use_profile")
+        self._check(layout, "Profile follows noise level", "follow_level")
         self._checks["use_profile"].setEnabled(self.pipeline.profile is not None)
-        layout.addStretch()
         return group
 
-    def _build_interference(self) -> QGroupBox:
-        group = QGroupBox("Interference")
-        layout = QVBoxLayout(group)
-        layout.addWidget(self._check("Impulse blanker", "blanker"))
-        self._slider(layout, "Threshold (lower = stronger)", "blanker_threshold",
-                     3, 12, 0.5, "×")
-        layout.addWidget(self._check("Static crash limiter", "crash_limiter"))
-        self._slider(layout, "Above speech peaks", "crash_threshold_db", 0, 18, 1, "dB")
-        layout.addWidget(self._check("Buzz gate (50/60 Hz pulsed noise)", "periodic_gate"))
-        layout.addWidget(self._check("Auto notch (carriers, whistles)", "auto_notch"))
-        layout.addStretch()
+    def _build_tone(self) -> QGroupBox:
+        group, layout = self._group("4 · Tone")
+        self._slider(layout, "Contour", "contour_db", -24, 24, 1, "dB")
+        self._slider(layout, "Contour frequency", "contour_hz", 300, 3000, 100, "Hz")
+        self._slider(layout, "Contour width", "contour_width", 0.25, 3, 0.25, "oct")
+        self._slider(layout, "Treble", "treble_db", -24, 24, 1, "dB")
         return group
 
-    def _build_audio(self) -> QGroupBox:
-        group = QGroupBox("Audio")
-        layout = QVBoxLayout(group)
-        self._slider(layout, "Low cut", "low_cut", 0, 800, 50, "Hz")
-        self._slider(layout, "High cut", "high_cut", 1800, 5000, 100, "Hz")
+    def _build_output(self) -> QGroupBox:
+        group, layout = self._group("5 · Output")
         self._slider(layout, "Output gain", "gain_db", -20, 20, 1, "dB")
-        layout.addWidget(self._check("Bypass (Space)", "bypass"))
-        layout.addWidget(self._check("Removed noise only (N)", "removed_only"))
+        self._check(layout, "Bypass (Space)", "bypass")
+        self._check(layout, "Removed noise only (N)", "removed_only")
         # The two listening modes exclude each other.
         for one, other in (("bypass", "removed_only"), ("removed_only", "bypass")):
             self._checks[one].toggled.connect(
                 lambda on, box=other: on and self._checks[box].setChecked(False)
             )
-        layout.addStretch()
         return group
 
     # -- actions -------------------------------------------------------------

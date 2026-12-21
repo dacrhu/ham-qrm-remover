@@ -7,13 +7,14 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from qrmremover.dsp.pipeline import FRAME, Pipeline
+from qrmremover.dsp.pipeline import FRAME, Pipeline, eq_gain_db
 
 F_MAX = 4000.0
 DB_MIN, DB_MAX = -90.0, 0.0
 INPUT_COLOR = QColor("#8a8a8a")
 OUTPUT_COLOR = QColor("#3ddc84")
 PROFILE_COLOR = QColor("#ffb300")
+EQ_COLOR = QColor("#ffb300")
 
 
 class SpectrumWidget(QWidget):
@@ -65,9 +66,58 @@ class SpectrumWidget(QWidget):
         if s.use_profile and pipe.profile is not None:
             draw(pipe.profile, PROFILE_COLOR)
 
+        self._draw_eq(p, w, h)
+
         for i, (label, color) in enumerate(
             (("input", INPUT_COLOR), ("output", OUTPUT_COLOR), ("profile", PROFILE_COLOR))
         ):
             p.setPen(color)
             p.drawText(w - 60, 18 + 15 * i, label)
         p.setPen(Qt.PenStyle.NoPen)
+
+    def _draw_eq(self, p: QPainter, w: int, h: int) -> None:
+        """Where and how much the tone controls work: a gain strip near the
+        top (dashed line = 0 dB, 24 dB = 12 % of the height) and the
+        contour's half-gain band shaded down the whole display."""
+        s = self.pipeline.settings
+        if not (s.contour_db or s.treble_db):
+            return
+        zero = 0.22 * h
+        per_db = 0.12 * h / 24
+        freqs = self.pipeline.freqs
+        x = freqs / F_MAX * w
+        db = eq_gain_db(freqs, s.contour_db, s.contour_hz, s.contour_width, s.treble_db)
+        y = zero - np.clip(db, -30, 30) * per_db
+
+        if s.contour_db:
+            half = 0.589 * s.contour_width  # octaves to the half-gain points
+            lo = s.contour_hz * 2**-half / F_MAX * w
+            hi = s.contour_hz * 2**half / F_MAX * w
+            p.fillRect(int(lo), 0, int(hi - lo), h, QColor(255, 179, 0, 28))
+            p.setPen(QPen(EQ_COLOR, 1, Qt.PenStyle.DashLine))
+            for edge in (lo, hi):
+                p.drawLine(int(edge), 0, int(edge), h)
+
+        area = QPolygonF(
+            [QPointF(a, zero) for a in x[:1]] + [QPointF(a, b) for a, b in zip(x, y)]
+            + [QPointF(a, zero) for a in x[-1:]]
+        )
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 179, 0, 70))
+        p.drawPolygon(area)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 179, 0, 110), 1, Qt.PenStyle.DashLine))
+        p.drawLine(0, int(zero), w, int(zero))
+        p.setPen(QPen(EQ_COLOR, 1.6))
+        p.drawPolyline(QPolygonF([QPointF(a, b) for a, b in zip(x, y)]))
+
+        p.setPen(EQ_COLOR)
+        if s.contour_db:
+            cx = s.contour_hz / F_MAX * w
+            up = s.contour_db > 0
+            p.drawText(int(cx) - 40, int(zero - s.contour_db * per_db) + (-5 if up else 15),
+                       f"{s.contour_db:+g} dB @ {s.contour_hz:g} Hz")
+        if s.treble_db:
+            up = s.treble_db > 0
+            ty = zero - s.treble_db * per_db
+            p.drawText(int(w * 0.8), int(ty) + (-5 if up else 15), f"treble {s.treble_db:+g} dB")

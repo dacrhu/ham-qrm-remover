@@ -160,3 +160,27 @@ def test_periodic_gate_flattens_buzz() -> None:
     off = process_array(x, Pipeline(Settings(periodic_gate=False)))
     on = process_array(x, Pipeline(Settings(periodic_gate=True)))
     assert modulation(on) < 0.5 * modulation(off)
+
+
+def tone_level_db(x: np.ndarray, hz: float) -> float:
+    t = np.arange(len(x)) / FS
+    tone = np.sin(2 * np.pi * hz * t)
+    return 20 * np.log10(abs(np.mean(x[FS:] * tone[FS:])) * 2)
+
+
+@pytest.mark.parametrize("hz, expected", [(1500, 9.0), (300, 0.0)])
+def test_contour_boosts_around_its_frequency(hz, expected):
+    t = np.arange(2 * FS) / FS
+    x = 0.1 * np.sin(2 * np.pi * hz * t)
+    flat = tone_level_db(process_array(x, only()), hz)
+    boosted = tone_level_db(process_array(x, only(contour_db=9.0, contour_hz=1500.0)), hz)
+    assert boosted - flat == pytest.approx(expected, abs=1.5)
+
+
+def test_treble_shelf_lifts_highs_not_lows():
+    t = np.arange(2 * FS) / FS
+    for hz, expected in ((3000, 6.0), (200, 0.0)):
+        x = 0.1 * np.sin(2 * np.pi * hz * t)
+        flat = tone_level_db(process_array(x, only()), hz)
+        lifted = tone_level_db(process_array(x, only(treble_db=6.0)), hz)
+        assert lifted - flat == pytest.approx(expected, abs=1.0)

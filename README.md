@@ -17,6 +17,28 @@ speakers or headphones.
 | Carriers, whistles, switching-supply tones | **Auto notch** (needs about 1.5 s to lock on) |
 | Everything outside the voice passband | Adjustable low/high cut |
 
+After the cleaning there is a small **tone control** (contour and treble) and
+an output gain, to make the result easier on the ear.
+
+## Signal path
+
+```
+input -> impulse blanker -> buzz gate -> [ passband x crash limiter x noise reduction x auto notch ]
+      -> tone (contour, treble) -> output gain -> output
+```
+
+- The blanker and the buzz gate work first, on the wideband signal: filtering
+  smears an impulse and makes it much harder to remove.
+- The passband, noise reduction and notch are applied together in one
+  spectral mask. The noise estimate only looks at the bins inside the passband.
+- Tone comes after the noise reduction, so it does not boost the noise that
+  was just removed. The output gain is last, so one control sets the final
+  level (the output is hard-clipped at full scale).
+
+The controls in the window are numbered in the same order (1 Interference,
+2 Passband, 3 Noise reduction, 4 Tone, 5 Output). Each has a small pictogram
+that follows the setting live and dims while its feature is off.
+
 ## Download
 
 Ready-made binaries are attached to every
@@ -58,6 +80,17 @@ yet**. macOS will ask for microphone permission.
 4. **Space** toggles bypass, for comparison with the original. **N** plays only
    what is being removed; if you can follow the speech there, the filtering
    is too strong.
+
+Tone (similar to the *contour* control of many transceivers):
+
+- **Contour** is a peak (+) or dip (-) of up to 24 dB; **frequency** (300-3000 Hz)
+  and **width** (0.25-3 octaves) say where it works. Useful to lift
+  consonants around 1.5-2.5 kHz or to pull down a boomy low end.
+- **Treble** is a high shelf of up to 24 dB above about 1.5 kHz.
+- While any of them is not 0 dB, the spectrum shows where and how much it
+  works: an amber gain strip at the top and a shaded band for the contour.
+- Strong boosts can overload the output; lower the **Output gain** then.
+  The tone controls are not applied in the *removed noise only* monitor.
 
 Tuning: more **Depth** removes more noise but sounds more processed. If
 voices crackle, raise the blanker threshold.

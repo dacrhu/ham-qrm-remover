@@ -39,7 +39,29 @@ class Settings:
     auto_notch: bool = True
     low_cut: float = 200.0
     high_cut: float = 3000.0
+    contour_db: float = 0.0  # peak (+) or dip (-) around contour_hz
+    contour_hz: float = 1500.0
+    contour_width: float = 1.5  # octaves
+    treble_db: float = 0.0  # high shelf above about 1.5 kHz
     gain_db: float = 0.0
+
+
+def passband(freqs: np.ndarray, low: float, high: float) -> np.ndarray:
+    """Audio passband with 100 Hz raised-cosine edges."""
+    rise = np.clip((freqs - low) / 100 + 0.5, 0, 1)
+    fall = np.clip((high - freqs) / 100 + 0.5, 0, 1)
+    return np.sin(np.pi / 2 * rise) ** 2 * np.sin(np.pi / 2 * fall) ** 2
+
+
+def eq_gain_db(freqs: np.ndarray, contour_db: float, contour_hz: float,
+               contour_width: float, treble_db: float) -> np.ndarray:
+    """Contour (Gaussian peak/dip on a log-frequency axis) plus a treble
+    shelf, in dB."""
+    f = np.maximum(freqs, 1.0)
+    sigma = max(contour_width, 0.1) / 2
+    peak = np.exp(-0.5 * (np.log2(f / max(contour_hz, 1.0)) / sigma) ** 2)
+    shelf = f**4 / (f**4 + 1500.0**4)
+    return contour_db * peak + treble_db * shelf
 
 
 class Pipeline:
@@ -65,6 +87,9 @@ class Pipeline:
         self.notch = AutoNotch(BINS)
         voice = slice(*np.searchsorted(self.freqs, (300, 2700)))
         self.crash = CrashLimiter(voice)
+
+        self._eq_key: tuple | None = None
+        self._eq = np.ones(BINS)
 
         self._learn_left = 0
         self._learned: list[np.ndarray] = []
@@ -152,18 +177,29 @@ class Pipeline:
         else:
             noise = self.tracker.noise
 
+        band = passband(self.freqs, s.low_cut, s.high_cut)
         if s.use_profile and self.profile is not None:
             noise = self.profile
             if s.follow_level:
-                ratio = np.median(self.tracker.noise / self.profile)
+                # Only the passband counts: out-of-band noise must not skew it.
+                inside = band > 0.5
+                if inside.any():
+                    ratio = np.median(self.tracker.noise[inside] / self.profile[inside])
+                else:
+                    ratio = 1.0
                 noise = self.profile * np.clip(ratio, 0.25, 4.0)
 
-        mask = self._bandpass(s.low_cut, s.high_cut) * duck
+        mask = band * duck
         if s.noise_reduction:
             mask = mask * self.gain(power, noise, 10 ** (-s.reduction_db / 20))
         notch = self.notch(power)  # always fed, so enabling it acts at once
         if s.auto_notch:
             mask = mask * notch
+
+        # The EQ comes last, after the noise reduction, so it does not boost
+        # what was just removed. Not in the removed-only monitor.
+        if not s.removed_only:
+            mask = mask * self._equalizer(s)
 
         spectrum *= mask
         self.output_power = np.abs(spectrum) ** 2
@@ -173,8 +209,10 @@ class Pipeline:
         self._overlap = np.concatenate((self._overlap[HOP:], np.zeros(HOP)))
         return out
 
-    def _bandpass(self, low: float, high: float) -> np.ndarray:
-        """Audio passband with 100 Hz raised-cosine edges."""
-        rise = np.clip((self.freqs - low) / 100 + 0.5, 0, 1)
-        fall = np.clip((high - self.freqs) / 100 + 0.5, 0, 1)
-        return np.sin(np.pi / 2 * rise) ** 2 * np.sin(np.pi / 2 * fall) ** 2
+    def _equalizer(self, s: Settings) -> np.ndarray:
+        key = (s.contour_db, s.contour_hz, s.contour_width, s.treble_db)
+        if key != self._eq_key:
+            gain = eq_gain_db(self.freqs, *key)
+            self._eq = 10 ** (gain / 20)
+            self._eq_key = key
+        return self._eq
