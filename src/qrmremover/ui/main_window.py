@@ -28,6 +28,15 @@ from qrmremover.ui.glyphs import Glyph
 from qrmremover.ui.spectrum import SpectrumWidget
 
 
+class ResetSlider(QSlider):
+    """Slider that jumps back to its default on double click."""
+
+    default = 0
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.setValue(self.default)
+
+
 def profile_path() -> Path:
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
     return Path(base) / "noise_profile.npy"
@@ -43,6 +52,7 @@ class MainWindow(QMainWindow):
         self.engine = Engine(self.pipeline)
         self._checks: dict[str, QCheckBox] = {}
         self._glyphs: list[Glyph] = []
+        self._sliders: list[ResetSlider] = []
         self._was_learning = False
 
         central = QWidget()
@@ -71,6 +81,16 @@ class MainWindow(QMainWindow):
             column.addStretch()
             columns.addLayout(column, stretch=1)
         layout.addLayout(columns)
+
+        self.reset_button = QPushButton("Reset filters to defaults", clicked=self._reset)
+        self.reset_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_button.setToolTip(
+            "Turn every filter off and set every slider to its default (double-click a slider to reset just that one)"
+        )
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(self.reset_button)
+        layout.addLayout(footer)
 
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._checks["bypass"].toggle)
         QShortcut(QKeySequence(Qt.Key.Key_N), self, self._checks["removed_only"].toggle)
@@ -140,8 +160,11 @@ class MainWindow(QMainWindow):
         title = QLabel(label)
         value = QLabel()
         value.setAlignment(Qt.AlignmentFlag.AlignRight)
-        slider = QSlider(Qt.Orientation.Horizontal)
+        slider = ResetSlider(Qt.Orientation.Horizontal)
         slider.setRange(round(low / step), round(high / step))
+        slider.default = min(max(round(getattr(Settings(), name) / step), slider.minimum()),
+                             slider.maximum())
+        self._sliders.append(slider)
         slider.setValue(round(getattr(self.pipeline.settings, name) / step))
 
         def changed(position: int) -> None:
@@ -242,6 +265,13 @@ class MainWindow(QMainWindow):
         for widget in (self.source, self.sink, self.rescan_button):
             widget.setEnabled(not running)
         self.learn_button.setEnabled(running)
+
+    def _reset(self) -> None:
+        for slider in self._sliders:
+            slider.setValue(slider.default)
+        for box in self._checks.values():
+            box.setChecked(False)
+        self.statusBar().showMessage("Filters reset to defaults")
 
     def _rescan(self) -> None:
         devices.rescan()
