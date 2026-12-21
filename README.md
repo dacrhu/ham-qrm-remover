@@ -16,28 +16,49 @@ speakers or headphones.
 | Hiss, atmospheric and steady electrical noise | **Noise reduction** (MMSE log-spectral amplitude) |
 | Carriers, whistles, switching-supply tones | **Auto notch** (needs about 1.5 s to lock on) |
 | Everything outside the voice passband | Adjustable low/high cut |
+| Fading (QSB): the speech level swinging up and down | **Anti-fading leveler** (optional, no fading period to set) |
 
-After the cleaning there is a small **tone control** (contour and treble) and
-an output gain, to make the result easier on the ear.
+After the cleaning there is a small **tone control** (contour and treble), the
+optional **anti-fading leveler** and an output gain, to make the result easier
+on the ear.
 
 ## Signal path
 
 ```
 input -> impulse blanker -> buzz gate -> [ passband x crash limiter x noise reduction x auto notch ]
-      -> tone (contour, treble) -> output gain -> output
+      -> leveler -> tone (contour, treble) -> output gain -> output
 ```
 
 - The blanker and the buzz gate work first, on the wideband signal: filtering
   smears an impulse and makes it much harder to remove.
 - The passband, noise reduction and notch are applied together in one
   spectral mask. The noise estimate only looks at the bins inside the passband.
+- The leveler measures the cleaned speech, so noise does not move it, and
+  comes before the tone controls.
 - Tone comes after the noise reduction, so it does not boost the noise that
   was just removed. The output gain is last, so one control sets the final
   level (the output is hard-clipped at full scale).
 
-The controls in the window are numbered in the same order (1 Interference,
-2 Passband, 3 Noise reduction, 4 Tone, 5 Output). Each has a small pictogram
-that follows the setting live and dims while its feature is off.
+## The window
+
+Along the top: **Start**, **Reset filters**, **Audio devices**, the devices in
+use and the version. Below it the spectrum and the six sections, with the
+**Level** meter on the right.
+
+- The sections are numbered along the signal path, left to right. Every
+  switch and slider has a small pictogram that follows its setting live and
+  dims while its feature is off. A section has its own colour, which its
+  switches and slider fills share.
+- Sliders are vertical, with a scale; **double-click** one to reset it to its
+  default. A slider that starts from zero (contour, treble, output gain) fills
+  from the zero mark.
+- **Level** shows the peak level of the audio coming in from the radio (IN)
+  and going out to the speakers (OUT), with peak hold and a clip lamp
+  (click it to clear). Aim at about -10 dBFS on IN, out of the red zone.
+- **Reset filters** turns every filter off and sets every slider to its default.
+- **Audio devices** opens the choice of input and output device and a *Rescan*
+  button. It is set once, so only a one-line summary stays on screen. A
+  problem (for example a device that cannot be opened) shows in red in its place.
 
 ## Download
 
@@ -70,13 +91,15 @@ yet**. macOS will ask for microphone permission.
 
 ## Use
 
-1. Choose **Radio audio in** and **Listen on**, then press **Start**.
+1. Press **Audio devices** and choose **Radio audio in** and **Listen on**
+   (once; the choice is remembered), then press **Start**.
    Do not listen on a device that feeds back into the input.
 2. Keep the input peak below 0 dBFS; around -10 dBFS is a good level.
 3. Noise profile: tune so that only noise is heard (between transmissions),
-   press **Learn noise**. The profile is stored and reused. Untick **Use
-   learned profile** to go back to the continuous estimate, which learns the
-   noise from the live signal on its own.
+   press **Learn noise**; the button fills up while it listens (2 s). The
+   profile is stored and reused. Switch off **Use profile** to go back to the
+   continuous estimate, which learns the noise from the live signal on its
+   own. **Follows level** scales the profile with the current noise level.
 4. **Space** toggles bypass, for comparison with the original. **N** plays only
    what is being removed; if you can follow the speech there, the filtering
    is too strong.
@@ -92,11 +115,29 @@ Tone (similar to the *contour* control of many transceivers):
 - Strong boosts can overload the output; lower the **Output gain** then.
   The tone controls are not applied in the *removed noise only* monitor.
 
+Anti-fading leveler (QSB): a slow AGC on the cleaned speech. It needs no fading
+period: a follower tracks the level (fast attack, release about 250 ms) and
+the gain moves it to a fixed target. It only moves while speech is clearly
+above the noise, so pauses and fades into the noise are held instead of
+pumping the noise up. **Range** limits the correction up and down (12 dB is
+a good start). Very fast fades (several dB per second) are followed with a lag.
+The target level is fixed, so the overall loudness changes with the leveler on;
+set it again with the **Output gain**.
+
 Tuning: more **Depth** removes more noise but sounds more processed. If
 voices crackle, raise the blanker threshold.
 
 The radio's own noise blanker works on the wideband signal and handles
 impulses better than anything after the SSB filter can; use both.
+
+## Updates
+
+At startup the program asks GitHub, in the background, whether a newer
+[release](https://github.com/dacrhu/ham-qrm-remover/releases) exists, and says
+so with a notice and in the version label at the top right (click it for
+*About*). Nothing is sent but the request itself, and any failure (offline,
+no answer) is silent. Untick *Check for a newer version at startup* in *About*
+to turn it off.
 
 ## Recordings
 
