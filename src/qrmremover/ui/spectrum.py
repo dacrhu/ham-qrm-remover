@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from qrmremover.dsp.pipeline import FRAME, Pipeline, eq_gain_db
@@ -21,12 +21,16 @@ class SpectrumWidget(QWidget):
     def __init__(self, pipeline: Pipeline) -> None:
         super().__init__()
         self.pipeline = pipeline
-        self.setMinimumSize(520, 220)
+        self.setMinimumSize(520, 80)
         self._smooth: dict[str, np.ndarray] = {}
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        clip = QPainterPath()
+        clip.addRoundedRect(frame, 6, 6)  # rounded like every other box
+        p.setClipPath(clip)
         p.fillRect(self.rect(), QColor("#141414"))
         w, h = self.width(), self.height()
         pipe = self.pipeline
@@ -73,6 +77,10 @@ class SpectrumWidget(QWidget):
         ):
             p.setPen(color)
             p.drawText(w - 60, 18 + 15 * i, label)
+        p.setClipping(False)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#3a3a3a"), 1))
+        p.drawRoundedRect(frame, 6, 6)
         p.setPen(Qt.PenStyle.NoPen)
 
     def _draw_eq(self, p: QPainter, w: int, h: int) -> None:

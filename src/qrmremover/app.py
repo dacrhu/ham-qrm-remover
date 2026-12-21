@@ -91,6 +91,7 @@ def main() -> int:
         window.close()
         return 0
     window.show()
+    window.start_update_check()
     return app.exec()
 
 

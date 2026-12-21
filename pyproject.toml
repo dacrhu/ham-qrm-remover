@@ -13,6 +13,7 @@ dependencies = [
     "numpy",
     "scipy",
     "sounddevice",
+    "certifi",  # CA bundle for the update check in frozen builds
 ]
 
 [project.scripts]

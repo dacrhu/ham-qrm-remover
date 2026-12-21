@@ -223,6 +223,24 @@ def gain_db(c: Canvas, s: Settings) -> None:
     c.hline(0.5, MARK, True)
 
 
+def leveler(c: Canvas, s: Settings) -> None:
+    """Fading envelope (red, left) becomes a steady one (green, right)."""
+    us = np.linspace(0.0, 0.4, 24)
+    for sign in (1, -1):
+        c.line([(u, 0.5 + sign * (0.08 + 0.34 * abs(math.sin(math.pi * 2.5 * u)))) for u in us],
+               CUT, 1.4)
+        c.line([(0.6, 0.5 + sign * 0.25), (1.0, 0.5 + sign * 0.25)], KEEP, 1.8)
+    c.line([(0.44, 0.5), (0.56, 0.5)], c.ink, 1.3)
+    c.line([(0.52, 0.58), (0.56, 0.5), (0.52, 0.42)], c.ink, 1.3)
+
+
+def leveler_db(c: Canvas, s: Settings) -> None:
+    half = 0.12 + 0.33 * s.leveler_db / 24
+    c.hline(0.5, MARK, True)
+    c.arrow(0.3, 0.5, 0.5 + half, MARK)
+    c.arrow(0.7, 0.5, 0.5 - half, MARK)
+
+
 def bypass(c: Canvas, s: Settings) -> None:
     c.line([(0.0, 0.8), (1.0, 0.8)], KEEP, 1.8)
     c.line([(0.9, 0.9), (1.0, 0.8), (0.9, 0.7)], KEEP, 1.8)
@@ -240,7 +258,7 @@ DRAWERS: dict[str, Callable[[Canvas, Settings], None]] = {
         blanker, blanker_threshold, crash_limiter, crash_threshold_db, periodic_gate,
         auto_notch, noise_reduction, reduction_db, use_profile, follow_level,
         low_cut, high_cut, contour_db, contour_hz, contour_width, treble_db,
-        gain_db, bypass, removed_only,
+        leveler, leveler_db, gain_db, bypass, removed_only,
     )
 }
 

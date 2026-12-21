@@ -56,6 +56,7 @@ class Engine:
     def __init__(self, pipeline: Pipeline) -> None:
         self.pipeline = pipeline
         self.input_peak = 0.0
+        self.output_peak = 0.0
         self.error: str | None = None
         self.fifo = OutputFifo()
         self._queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=50)
@@ -125,6 +126,8 @@ class Engine:
         while (block := self._queue.get()) is not None:
             try:
                 self.input_peak = max(float(np.abs(block).max()), self.input_peak * 0.95)
-                self.fifo.write(self.pipeline.process(block))
+                out = self.pipeline.process(block)
+                self.output_peak = max(float(np.abs(out).max()), self.output_peak * 0.95)
+                self.fifo.write(out)
             except Exception as exc:  # shown in the UI instead of dying silently
                 self.error = f"processing failed: {exc!r}"
