@@ -31,7 +31,7 @@ from qrmremover.audio.engine import Engine
 from qrmremover.dsp.pipeline import Pipeline, Settings
 from qrmremover.ui.glyphs import Glyph
 from qrmremover.ui.icons import devices_icon, power_icon, reset_icon
-from qrmremover.ui.meter import LevelMeter
+from qrmremover.ui.meter import GainMeter, LevelMeter
 from qrmremover.ui.spectrum import SpectrumWidget
 from qrmremover.updates import RELEASES_PAGE_URL, UpdateChecker
 
@@ -195,6 +195,7 @@ class MainWindow(QMainWindow):
         self._error = ""
         self._learn_shown = False
         self._update_url: str | None = None
+        self._ticks = 0
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -371,6 +372,20 @@ class MainWindow(QMainWindow):
         self.store.setValue("check_for_updates", check.isChecked())
         if download is not None and box.clickedButton() is download:
             QDesktopServices.openUrl(QUrl(self._update_url))
+
+    def _show_leveler_state(self, blink: bool = True) -> None:
+        """A lamp: grey = off, amber (blinking) = still learning the station's
+        level, green = ready."""
+        if not self.pipeline.settings.leveler:
+            color, text, tip = "#8a8f98", "off", "The leveler is switched off"
+        elif self.pipeline.leveler_learning:
+            color, text = ("#e0a020" if blink else "#7a5a10"), "learning"
+            tip = ("Learning the station's usual level. Give it a few seconds of speech; "
+                   "it works meanwhile, but a fade that started before may be under-corrected.")
+        else:
+            color, text, tip = "#3ddc84", "ready", "The station's usual level is known"
+        self.leveler_state.setText(f'<span style="color:{color}">●</span> {text}')
+        self.leveler_state.setToolTip(tip)
 
     def _show_learning(self) -> None:
         """While the noise is learned, the button fills up like a progress bar."""
@@ -574,8 +589,27 @@ class MainWindow(QMainWindow):
         column = self._column(columns)
         self._check(column, "Leveler", "leveler", glyph=False,
                     tip="Holds the speech level steady while the signal fades (QSB)")
-        self._slider(column, "Range ±", "leveler_db", 3, 24, 1, "dB", gate="leveler",
-                     tip="Largest boost and cut the leveler may apply")
+        self._checks["leveler"].toggled.connect(lambda _on: self._show_leveler_state())
+        self._slider(column, "Strength", "leveler_strength", 0, 100, 5, "%", gate="leveler",
+                     tip="How much of the fading is corrected (100 % = fully)")
+        # What the leveler adds right now, so its work can be watched.
+        column = self._column(columns)
+        self.leveler_state = QLabel()  # where the switch is in the other column
+        self.leveler_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.leveler_state.setFixedHeight(TOGGLE_H)
+        self.leveler_state.setMinimumWidth(72)  # room for "learning"
+        column.addWidget(self.leveler_state)
+        self._show_leveler_state()
+        self.leveler_readout = QLabel("+0 dB")
+        self.leveler_readout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.leveler_readout.setToolTip("Gain the leveler adds now")
+        column.addSpacing(44)  # beside the slider's value, below its pictogram
+        column.addWidget(self.leveler_readout)
+        self.leveler_meter = GainMeter(QColor(self._accent))
+        column.addWidget(self.leveler_meter, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
+        title = QLabel("Gain")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        column.addWidget(title)
         return group
 
     def _build_output(self) -> QGroupBox:
@@ -646,6 +680,11 @@ class MainWindow(QMainWindow):
             self._error = self.engine.error
             self._update_summary()
         self._show_learning()
+        self._ticks += 1
+        self._show_leveler_state(blink=self._ticks // 5 % 2 == 0)  # about 2.5 times a second
+        gain = self.pipeline.leveler_gain_db
+        self.leveler_meter.set_gain(gain)
+        self.leveler_readout.setText(f"+{gain:.0f} dB")
         self.spectrum.update()
 
     # -- persistence -------------------------------------------------------

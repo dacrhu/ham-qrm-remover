@@ -158,3 +158,49 @@ class LevelMeter(QWidget):
         # The unit sits at the top, between the IN / OUT titles.
         p.setFont(unit_font)
         p.drawText(QRectF(x_scale, 0, scale_w, 18), Qt.AlignmentFlag.AlignCenter, "dBFS")
+
+
+class GainMeter(QWidget):
+    """What the anti-fading leveler adds right now: a bar that fills from the
+    bottom (0 dB) up, with a scale in dB."""
+
+    MAX_DB = 30.0
+
+    def __init__(self, accent: QColor) -> None:
+        super().__init__()
+        self.accent = accent
+        self.gain = 0.0
+        self.setMinimumSize(44, 260)
+        self.setToolTip("Gain the leveler adds now (dB)")
+
+    def set_gain(self, db: float) -> None:
+        if abs(db - self.gain) > 0.05:
+            self.gain = db
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = self.palette().color(QPalette.ColorRole.WindowText)
+        small = QFont(self.font())
+        small.setPointSizeF(small.pointSizeF() * 0.85)
+        p.setFont(small)
+        top, bottom = 10, self.height() - 10
+        x = self.width() / 2 - 11
+
+        def y_of(db: float) -> float:
+            return bottom - db / self.MAX_DB * (bottom - top)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#5a5d63"))
+        p.drawRoundedRect(QRectF(x, top - 3, 8, bottom - top + 6), 3, 3)
+        p.setBrush(self.accent)
+        p.drawRoundedRect(QRectF(x, y_of(self.gain), 8, bottom - y_of(self.gain) + 3), 3, 3)
+        tick = QColor(ink)
+        tick.setAlpha(140)
+        p.setPen(tick)
+        for db in range(0, int(self.MAX_DB) + 1, 6):
+            y = y_of(db)
+            p.drawLine(QPointF(x + 12, y), QPointF(x + 16, y))
+            p.drawText(QRectF(x + 18, y - 8, 28, 16), Qt.AlignmentFlag.AlignVCenter
+                       | Qt.AlignmentFlag.AlignLeft, f"{db}")

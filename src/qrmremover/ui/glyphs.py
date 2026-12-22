@@ -234,11 +234,12 @@ def leveler(c: Canvas, s: Settings) -> None:
     c.line([(0.52, 0.58), (0.56, 0.5), (0.52, 0.42)], c.ink, 1.3)
 
 
-def leveler_db(c: Canvas, s: Settings) -> None:
-    half = 0.12 + 0.33 * s.leveler_db / 24
+def leveler_strength(c: Canvas, s: Settings) -> None:
+    """Arrows pulling towards the middle line; longer = stronger."""
+    reach = 0.05 + 0.4 * s.leveler_strength / 100
     c.hline(0.5, MARK, True)
-    c.arrow(0.3, 0.5, 0.5 + half, MARK)
-    c.arrow(0.7, 0.5, 0.5 - half, MARK)
+    c.arrow(0.3, 0.5 - reach, 0.5, MARK)
+    c.arrow(0.7, 0.5 + reach, 0.5, MARK)
 
 
 def bypass(c: Canvas, s: Settings) -> None:
@@ -258,7 +259,7 @@ DRAWERS: dict[str, Callable[[Canvas, Settings], None]] = {
         blanker, blanker_threshold, crash_limiter, crash_threshold_db, periodic_gate,
         auto_notch, noise_reduction, reduction_db, use_profile, follow_level,
         low_cut, high_cut, contour_db, contour_hz, contour_width, treble_db,
-        leveler, leveler_db, gain_db, bypass, removed_only,
+        leveler, leveler_strength, gain_db, bypass, removed_only,
     )
 }
 
