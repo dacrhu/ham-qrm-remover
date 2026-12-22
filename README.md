@@ -115,14 +115,31 @@ Tone (similar to the *contour* control of many transceivers):
 - Strong boosts can overload the output; lower the **Output gain** then.
   The tone controls are not applied in the *removed noise only* monitor.
 
-Anti-fading leveler (QSB): a slow AGC on the cleaned speech. It needs no fading
-period: a follower tracks the level (fast attack, release about 250 ms) and
-the gain moves it to a fixed target. It only moves while speech is clearly
-above the noise, so pauses and fades into the noise are held instead of
-pumping the noise up. **Range** limits the correction up and down (12 dB is
-a good start). Very fast fades (several dB per second) are followed with a lag.
-The target level is fixed, so the overall loudness changes with the leveler on;
-set it again with the **Output gain**.
+Anti-fading leveler (QSB): it rides the volume the way an operator does with
+the volume knob. The station is heard at its usual level (its best level so
+far, which is forgotten only very slowly, and after 30 s of silence, or when
+you switch the leveler on, it starts afresh); when it sinks, the leveler adds as much as it sank,
+and takes it back when the signal returns. It never cuts, so the overall
+loudness stays where it was. No fading period needs to be set.
+
+- It follows the *peak* speech level (averaged over about 80 ms), which rises
+  quickly and falls slowly (up to about 3 dB per second after a short hold), so
+  syllables and short pauses do not move it, only a fade does. After a pause
+  the first seconds follow faster, because the fade went on during the pause.
+- It only moves while speech is clearly above the noise (after noise
+  reduction), so it stays put in short pauses. In a longer pause (over 1.5 s)
+  the gain eases back to zero, so the hiss is not pumped up between the overs;
+  it is back within a fraction of a second when speech returns. The boost is
+  limited to 24 dB. Speech buried in the noise is not lifted, but a weak
+  band (speech only a few dB over the noise) is fine: the hiss comes up with
+  the speech, as it would with the volume knob.
+- **Strength** is how much of the correction is applied (100 % = fully,
+  0 % = nothing). The **Gain** bar next to it shows what the leveler adds right
+  now, so you can watch it work. The lamp beside the switch blinks amber while
+  the leveler is still learning the station's usual level (a few seconds of
+  speech), then turns green. `QRM_LEVELER_DEBUG=1` prints what it sees, twice
+  a second, to the terminal. Very fast fades (several dB per second) are
+  followed with a lag.
 
 Tuning: more **Depth** removes more noise but sounds more processed. If
 voices crackle, raise the blanker threshold.
