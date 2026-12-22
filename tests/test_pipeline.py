@@ -186,26 +186,83 @@ def test_treble_shelf_lifts_highs_not_lows():
         assert lifted - flat == pytest.approx(expected, abs=1.0)
 
 
-def fading(n: int) -> np.ndarray:
-    """Slow, irregular QSB: 25 dB deep, 0.15 Hz (a 7 s period)."""
+def fading(n: int, depth_db: float = 14.0) -> np.ndarray:
+    """Slow QSB, about 1.5 dB/s at its steepest: a long swing and a shorter one."""
     t = np.arange(n) / FS
-    return 10 ** (-25 / 20 * (0.5 - 0.5 * np.sin(2 * np.pi * 0.15 * t)))
+    swing = np.sin(2 * np.pi * t / 18 + 0.3) + 0.4 * np.sin(2 * np.pi * t / 7 + 1.2)
+    swing = (swing - swing.max()) / (swing.max() - swing.min())  # 0 .. -1
+    return 10 ** (depth_db * swing / 20)
 
 
-def level_swing_db(x: np.ndarray) -> float:
-    """Spread of the per-second peak level (speech has gaps), in dB."""
-    peaks = np.abs(x[: len(x) // FS * FS]).reshape(-1, FS).max(axis=1)[2:]  # skip settling
-    return 20 * np.log10(peaks.max() / peaks.min())
+def talk_bursts(n: int, seed: int = 5) -> np.ndarray:
+    """1 while somebody talks: 3-10 s of speech, 1-4 s of silence."""
+    rng = np.random.default_rng(seed)
+    out, i = np.zeros(n), 0
+    while i < n:
+        on, off = int(rng.uniform(3, 10) * FS), int(rng.uniform(1, 4) * FS)
+        out[i:i + on] = 1
+        i += on + off
+    return out
 
 
-def test_leveler_flattens_fading_without_lifting_noise():
-    n = 20 * FS
-    x = 2 * speech(20) * fading(n) + noise(n, 0.0005)
-    off = process_array(x, only(leveler=False))
-    on = process_array(x, only(leveler=True, leveler_db=24.0))
-    assert level_swing_db(on) < 0.5 * level_swing_db(off)
+def talking_swing_db(y: np.ndarray, talking: np.ndarray) -> float:
+    """Spread of the per-second peak level, over the seconds somebody talks all through."""
+    peaks = np.abs(y[: len(y) // FS * FS]).reshape(-1, FS).max(axis=1)
+    on = talking[: len(y) // FS * FS].reshape(-1, FS).min(axis=1) > 0  # whole seconds only
+    on[:3] = False  # settling
+    return float(np.std(20 * np.log10(peaks[on])))
 
-    # A pause with nothing but noise must not be boosted.
-    pause = noise(10 * FS, 0.003)
-    quiet = process_array(np.concatenate((2 * speech(10), pause)), only(leveler=True))
-    assert np.sqrt(np.mean(quiet[-3 * FS:] ** 2)) < 2 * 0.003
+
+def syllable_spread_db(x: np.ndarray) -> float:
+    """How much the 25 ms level varies within speech, in dB."""
+    rms = np.sqrt(np.mean(x[: len(x) // 1200 * 1200].reshape(-1, 1200) ** 2, axis=1))
+    return float(np.std(20 * np.log10(rms[rms > 0.3 * rms.max()])))
+
+
+@pytest.mark.parametrize("peak, noise_level, ratio", [
+    (0.2, 0.004, 0.5),
+    (0.1, 0.01, 0.5),  # about 10 dB above the noise
+    (0.08, 0.02, 0.6),  # about 2 dB above it: a real, poor band
+])
+def test_leveler_restores_a_fading_station(peak, noise_level, ratio):
+    n = 90 * FS
+    talking = talk_bursts(n)
+    x = speech(90) / 0.06 * peak * talking * fading(n) + noise(n, noise_level)
+    off = process_array(x, only(noise_reduction=True, leveler=False))
+    on = process_array(x, only(noise_reduction=True, leveler=True))
+    assert talking_swing_db(on, talking) < ratio * talking_swing_db(off, talking)
+
+
+def test_leveler_strength_scales_the_correction():
+    n = 60 * FS
+    talking = talk_bursts(n)
+    x = speech(60) / 0.06 * 0.2 * talking * fading(n) + noise(n, 0.004)
+    swing = {s: talking_swing_db(process_array(x, only(noise_reduction=True, leveler=True,
+                                                       leveler_strength=s)), talking)
+             for s in (0.0, 50.0, 100.0)}
+    assert swing[100.0] < swing[50.0] < swing[0.0]
+
+
+def test_leveler_keeps_the_syllables():
+    """Only the slow fade is corrected, not the speech dynamics."""
+    x = speech(20) / 0.06 * 0.2 + noise(20 * FS, 0.003)
+    off = process_array(x, only(noise_reduction=True, leveler=False))
+    on = process_array(x, only(noise_reduction=True, leveler=True))
+    assert syllable_spread_db(on) > 0.8 * syllable_spread_db(off)
+
+
+def test_leveler_never_cuts_a_steady_station():
+    x = speech(20) / 0.06 * 0.2 + noise(20 * FS, 0.003)
+    off = process_array(x, only(noise_reduction=True, leveler=False))
+    on = process_array(x, only(noise_reduction=True, leveler=True))
+    assert np.abs(on).max() < 1.5 * np.abs(off).max()
+
+
+def test_leveler_lets_go_of_the_gain_in_a_long_pause():
+    voice = speech(10) / 0.06 * 0.1 * fading(10 * FS, 25)
+    x = np.concatenate((voice, np.zeros(10 * FS))) + noise(20 * FS, 0.004)
+    pipeline = only(noise_reduction=True, leveler=True)
+    process_array(x[:10 * FS], pipeline)
+    assert pipeline.leveler.gain_db > 3  # it was working during the over
+    process_array(x[10 * FS:], pipeline)
+    assert pipeline.leveler.gain_db < 0.5  # and the hiss is not left pumped up

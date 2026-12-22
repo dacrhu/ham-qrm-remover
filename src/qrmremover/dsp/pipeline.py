@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +15,9 @@ from qrmremover.dsp.leveler import Leveler
 from qrmremover.dsp.periodic import PeriodicGate
 from qrmremover.dsp.resample import FACTOR, PROCESS_RATE, Decimator, Interpolator
 from qrmremover.dsp.spectral import AutoNotch, CrashLimiter, LogSpectralGain, NoiseTracker
+
+#: QRM_LEVELER_DEBUG=1 prints what the leveler sees, twice a second, to stderr.
+LEVELER_DEBUG = bool(os.environ.get("QRM_LEVELER_DEBUG"))
 
 HOP = 96  # 8 ms at 12 kHz
 FRAME = 4 * HOP
@@ -42,7 +47,7 @@ class Settings:
     low_cut: float = 200.0
     high_cut: float = 3000.0
     leveler: bool = False  # anti-fading: hold the speech level steady
-    leveler_db: float = 12.0  # largest boost or cut
+    leveler_strength: float = 100.0  # percent of the correction that is applied
     contour_db: float = 0.0  # peak (+) or dip (-) around contour_hz
     contour_hz: float = 1500.0
     contour_width: float = 1.5  # octaves
@@ -90,6 +95,9 @@ class Pipeline:
         self.gain = LogSpectralGain()
         self.notch = AutoNotch(BINS)
         self.leveler = Leveler()
+        self.leveler_gain_db = 0.0  # what the leveler adds now, for the display
+        self._leveler_on = False
+        self.leveler_learning = False  # still settling on the station's level
         voice = slice(*np.searchsorted(self.freqs, (300, 2700)))
         self.crash = CrashLimiter(voice)
 
@@ -229,11 +237,26 @@ class Pipeline:
         inside = passband(self.freqs, s.low_cut, s.high_cut) > 0.5
         if not inside.any():
             return 1.0
-        # Mean square of the frame's samples (Parseval, sqrt-Hann window).
-        level = 4 * float(np.sum(power[inside] * mask[inside] ** 2)) / FRAME**2
-        snr = float(np.sum(power[inside]) / (np.sum(noise[inside]) + 1e-12))
-        gain = self.leveler(10 * math.log10(level + 1e-12), 10 * math.log10(snr + 1e-12),
-                            s.leveler_db)
+        # Mean square of the frame's samples (Parseval, sqrt-Hann window), for
+        # the cleaned signal and for the noise floor after the same cleaning.
+        weight = mask[inside] ** 2
+        level = 4 * float(np.sum(power[inside] * weight)) / FRAME**2
+        floor = 4 * float(np.sum(noise[inside] * weight)) / FRAME**2
+        if s.leveler and not self._leveler_on:
+            self.leveler = Leveler()  # switched on: learn the station's level afresh
+        self._leveler_on = s.leveler
+        gain = self.leveler(10 * math.log10(level + 1e-12), 10 * math.log10(floor + 1e-12),
+                            s.leveler_strength / 100)
+        self.leveler_gain_db = self.leveler.applied_db if s.leveler else 0.0
+        self.leveler_learning = s.leveler and self.leveler.learning
+        if LEVELER_DEBUG:
+            self._debug_frames = getattr(self, "_debug_frames", 0) + 1
+            if self._debug_frames % 62 == 0:  # twice a second
+                lv = self.leveler
+                print(f"leveler: level {10 * math.log10(level + 1e-12):6.1f}"
+                      f"  noise {10 * math.log10(floor + 1e-12):6.1f}"
+                      f"  envelope {lv.envelope_db or 0:6.1f}  reference {lv.reference_db:6.1f}"
+                      f"  gain {lv.gain_db:5.1f}  pause {lv._pause}", file=sys.stderr, flush=True)
         return gain if s.leveler else 1.0
 
     def _equalizer(self, s: Settings) -> np.ndarray:
