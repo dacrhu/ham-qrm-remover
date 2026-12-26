@@ -15,7 +15,7 @@ speakers or headphones.
 | Mains-synchronous buzz (50/60/100/120 Hz pulsed noise from power supplies, LED drivers, dimmers) | **Buzz gate**: learns the period and burst shape, flattens the bursts before noise reduction |
 | Hiss, atmospheric and steady electrical noise | **Noise reduction** (MMSE log-spectral amplitude) |
 | Carriers, whistles, switching-supply tones | **Auto notch** (needs about 1.5 s to lock on) |
-| Everything outside the voice passband | Adjustable low/high cut |
+| Everything outside the passband | Adjustable low/high cut, down to 50 Hz wide |
 | Fading (QSB): the speech level swinging up and down | **Anti-fading leveler** (optional, no fading period to set) |
 
 After the cleaning there is a small **tone control** (contour and treble), the
@@ -25,14 +25,16 @@ on the ear.
 ## Signal path
 
 ```
-input -> impulse blanker -> buzz gate -> [ passband x crash limiter x noise reduction x auto notch ]
-      -> leveler -> tone (contour, treble) -> output gain -> output
+input -> impulse blanker -> buzz gate -> [ crash limiter x noise reduction x auto notch
+      x leveler x tone (contour, treble) ] -> passband -> output gain -> output
 ```
 
 - The blanker and the buzz gate work first, on the wideband signal: filtering
   smears an impulse and makes it much harder to remove.
-- The passband, noise reduction and notch are applied together in one
-  spectral mask. The noise estimate only looks at the bins inside the passband.
+- Noise reduction, notch, leveler and tone are applied together in one
+  spectral mask. The passband is a separate, steep filter after it (the mask
+  is too coarse for a narrow one); it adds about 43 ms of delay, or
+  85 ms when the cuts are linked (the sharp filter).
 - The leveler measures the cleaned speech, so noise does not move it, and
   comes before the tone controls.
 - Tone comes after the noise reduction, so it does not boost the noise that
@@ -103,6 +105,14 @@ yet**. macOS will ask for microphone permission.
 4. **Space** toggles bypass, for comparison with the original. **N** plays only
    what is being removed; if you can follow the speech there, the filtering
    is too strong.
+
+Passband: **Low cut** and **High cut** can be closed to 50 Hz, the width of
+one FT8 signal (10 Hz steps; the mouse wheel moves one step). Switch on
+**Link** to lock the width: the two cuts then move together, the filter turns
+sharp (30 Hz edges instead of 45 Hz, about 80 dB down instead of 60 dB), and **Shift**
+slides the whole band up or down (its value is the centre frequency). Switch
+**Auto notch** off when listening to a narrow digital signal, it may take the
+tones for carriers.
 
 Tone (similar to the *contour* control of many transceivers):
 

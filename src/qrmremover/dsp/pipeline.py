@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from qrmremover.dsp.blanker import ImpulseBlanker
+from qrmremover.dsp import passband
 from qrmremover.dsp.leveler import Leveler
 from qrmremover.dsp.periodic import PeriodicGate
 from qrmremover.dsp.resample import FACTOR, PROCESS_RATE, Decimator, Interpolator
@@ -24,8 +25,11 @@ FRAME = 4 * HOP
 BINS = FRAME // 2 + 1
 BLOCK = HOP * FACTOR  # samples per call at 48 kHz
 
-#: Resampler filters (2 x 63 samples), blanker look-ahead, STFT overlap.
-LATENCY = 126 + (HOP + FRAME - HOP) * FACTOR
+#: Resampler filters (2 x 63 samples), blanker look-ahead, STFT overlap,
+#: passband filter.
+LATENCY = 126 + (FRAME + passband.delay(False)) * FACTOR
+#: The same with the sharp passband filter (linked cuts).
+SHARP_LATENCY = 126 + (FRAME + passband.delay(True)) * FACTOR
 
 
 @dataclass
@@ -46,6 +50,7 @@ class Settings:
     auto_notch: bool = True
     low_cut: float = 200.0
     high_cut: float = 3000.0
+    passband_link: bool = False  # cuts move together, sharp filter
     leveler: bool = False  # anti-fading: hold the speech level steady
     leveler_strength: float = 100.0  # percent of the correction that is applied
     contour_db: float = 0.0  # peak (+) or dip (-) around contour_hz
@@ -53,13 +58,6 @@ class Settings:
     contour_width: float = 1.5  # octaves
     treble_db: float = 0.0  # high shelf above about 1.5 kHz
     gain_db: float = 0.0
-
-
-def passband(freqs: np.ndarray, low: float, high: float) -> np.ndarray:
-    """Audio passband with 100 Hz raised-cosine edges."""
-    rise = np.clip((freqs - low) / 100 + 0.5, 0, 1)
-    fall = np.clip((high - freqs) / 100 + 0.5, 0, 1)
-    return np.sin(np.pi / 2 * rise) ** 2 * np.sin(np.pi / 2 * fall) ** 2
 
 
 def eq_gain_db(freqs: np.ndarray, contour_db: float, contour_hz: float,
@@ -87,10 +85,11 @@ class Pipeline:
         self._overlap = np.zeros(FRAME)
         self._down = Decimator()
         self._up = Interpolator()
-        self._dry = np.zeros(LATENCY)
+        self._dry = np.zeros(SHARP_LATENCY)
 
         self.blanker = ImpulseBlanker(HOP)
         self.periodic = PeriodicGate()
+        self.passband = passband.Passband()
         self.tracker = NoiseTracker()
         self.gain = LogSpectralGain()
         self.notch = AutoNotch(BINS)
@@ -154,26 +153,35 @@ class Pipeline:
         self.profile = profile
         return True
 
+    @property
+    def latency(self) -> int:
+        """Delay in samples at 48 kHz with the current settings."""
+        return SHARP_LATENCY if self.settings.passband_link else LATENCY
+
     # -- processing --------------------------------------------------------
 
     def process(self, block: np.ndarray) -> np.ndarray:
         """Take `BLOCK` samples at 48 kHz, return `BLOCK` samples delayed by
-        `LATENCY`."""
+        `latency`."""
         s = self.settings
+        sharp = s.passband_link  # read once: the UI may change it meanwhile
         dry = np.concatenate((self._dry, block))
         self._dry = dry[BLOCK:]
+        start = SHARP_LATENCY - (SHARP_LATENCY if sharp else LATENCY)
+        dry = dry[start : start + BLOCK]  # as late as the filtered signal
 
         self.blanker.threshold = s.blanker_threshold
         samples = self.blanker.process(self._down(block), s.blanker)
         if s.periodic_gate:
             samples = self.periodic.process(samples)
-        wet = self._up(self._spectral(samples))
+        samples = self._spectral(samples)
+        wet = self._up(self.passband.process(samples, s.low_cut, s.high_cut, sharp))
 
         if s.bypass:
-            out = dry[:BLOCK]
+            out = dry
         else:
             if s.removed_only:
-                wet = dry[:BLOCK] - wet
+                wet = dry - wet
             out = wet * 10 ** (s.gain_db / 20)
         return np.clip(out, -1.0, 1.0).astype(np.float32)
 
@@ -196,19 +204,24 @@ class Pipeline:
         else:
             noise = self.tracker.noise
 
-        band = passband(self.freqs, s.low_cut, s.high_cut)
+        # The passband itself is filtered after this stage; here it only tells
+        # the measurements what will be heard.
+        band = passband.response(self.freqs, s.low_cut, s.high_cut, s.passband_link)
         if s.use_profile and self.profile is not None:
             noise = self.profile
             if s.follow_level:
                 # Only the passband counts: out-of-band noise must not skew it.
-                inside = band > 0.5
+                # A very narrow one is widened, too few bins measure badly.
+                centre = (s.low_cut + s.high_cut) / 2
+                half = max((s.high_cut - s.low_cut) / 2, 250.0)
+                inside = np.abs(self.freqs - centre) <= half
                 if inside.any():
                     ratio = np.median(self.tracker.noise[inside] / self.profile[inside])
                 else:
                     ratio = 1.0
                 noise = self.profile * np.clip(ratio, 0.25, 4.0)
 
-        mask = band * duck
+        mask = np.full(BINS, duck)
         if s.noise_reduction:
             mask = mask * self.gain(power, noise, 10 ** (-s.reduction_db / 20))
         notch = self.notch(power)  # always fed, so enabling it acts at once
@@ -217,7 +230,7 @@ class Pipeline:
 
         # Anti-fading: measure the cleaned speech before tone and gain.
         if not s.removed_only:
-            mask = mask * self._level(s, power, noise, mask)
+            mask = mask * self._level(s, power, noise, mask, band)
 
         # The EQ comes last, after the noise reduction, so it does not boost
         # what was just removed. Not in the removed-only monitor.
@@ -225,7 +238,7 @@ class Pipeline:
             mask = mask * self._equalizer(s)
 
         spectrum *= mask
-        self.output_power = np.abs(spectrum) ** 2
+        self.output_power = np.abs(spectrum * band) ** 2
         # sqrt-Hann squared at 75 % overlap sums to 2.
         self._overlap += np.fft.irfft(spectrum, FRAME) * self._window / 2
         out = self._overlap[:HOP].copy()
@@ -233,13 +246,13 @@ class Pipeline:
         return out
 
     def _level(self, s: Settings, power: np.ndarray, noise: np.ndarray,
-               mask: np.ndarray) -> float:
-        inside = passband(self.freqs, s.low_cut, s.high_cut) > 0.5
+               mask: np.ndarray, band: np.ndarray) -> float:
+        inside = band > 0.5
         if not inside.any():
             return 1.0
         # Mean square of the frame's samples (Parseval, sqrt-Hann window), for
         # the cleaned signal and for the noise floor after the same cleaning.
-        weight = mask[inside] ** 2
+        weight = (mask[inside] * band[inside]) ** 2
         level = 4 * float(np.sum(power[inside] * weight)) / FRAME**2
         floor = 4 * float(np.sum(noise[inside] * weight)) / FRAME**2
         if s.leveler and not self._leveler_on:

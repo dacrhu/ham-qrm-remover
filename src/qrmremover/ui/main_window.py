@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from qrmremover import __version__
 from qrmremover.audio import devices
 from qrmremover.audio.engine import Engine
+from qrmremover.dsp.passband import MIN_WIDTH
 from qrmremover.dsp.pipeline import Pipeline, Settings
 from qrmremover.ui.glyphs import Glyph
 from qrmremover.ui.icons import devices_icon, power_icon, reset_icon
@@ -52,6 +53,10 @@ ACCENTS = {
     "L": "#6b7a8f",  # level meter
 }
 GAP = 30  # between two stacked functions
+BAND_STEP = 10  # Hz
+LOW_RANGE = (0, 4000)
+HIGH_RANGE = (50, 5000)
+SHIFT_RANGE = (50, 4000)
 
 
 class ResetSlider(QSlider):
@@ -156,6 +161,19 @@ class ResetSlider(QSlider):
 
     def mouseDoubleClickEvent(self, event) -> None:
         self.setValue(self.default)
+
+    #: One step per wheel notch instead of Qt's three, for fine tuning.
+    fine = False
+
+    def wheelEvent(self, event) -> None:
+        if not self.fine:
+            super().wheelEvent(event)
+            return
+        notches = event.angleDelta().y() / 120
+        if notches and self.isEnabled():
+            step = max(round(abs(notches)), 1)
+            self.setValue(self.value() + (step if notches > 0 else -step))
+        event.accept()
 
 
 def frame_style(accent: str) -> str:
@@ -468,7 +486,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(spacer, alignment=Qt.AlignmentFlag.AlignHCenter)
 
     def _slider(self, layout, label: str, name: str, low: float, high: float,
-                step: float, unit: str, gate: str | None = None, tip: str = "") -> None:
+                step: float, unit: str, gate: str | None = None,
+                tip: str = "") -> tuple[ResetSlider, QLabel]:
         """A vertical slider: pictogram, value, slider, name (top to bottom)."""
         title = QLabel(label)
         title.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -487,6 +506,8 @@ class MainWindow(QMainWindow):
         slider.setValue(round(getattr(self.pipeline.settings, name) / step))
 
         def changed(position: int) -> None:
+            if name in ("low_cut", "high_cut"):
+                return  # see _move_band: the two depend on each other
             setattr(self.pipeline.settings, name, position * step)
             value.setText(f"{position * step:g} {unit}")
             self._refresh_glyphs()
@@ -498,6 +519,7 @@ class MainWindow(QMainWindow):
         column.addWidget(value)
         column.addWidget(slider, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
         column.addWidget(title)
+        return slider, value
 
     def _group(self, title: str) -> tuple[QGroupBox, QHBoxLayout]:
         group = QGroupBox(title)
@@ -547,9 +569,82 @@ class MainWindow(QMainWindow):
 
     def _build_passband(self) -> QGroupBox:
         group, columns = self._group("2 · Passband")
-        self._plain(columns, "Low cut", "low_cut", 0, 800, 50, "Hz")
-        self._plain(columns, "High cut", "high_cut", 1800, 5000, 100, "Hz")
+        settings = self.pipeline.settings
+        self._band: dict[str, tuple[ResetSlider, QLabel]] = {}
+        for label, name, limits, tip in (
+            ("Low cut", "low_cut", LOW_RANGE, "Lower edge of the passband"),
+            ("High cut", "high_cut", HIGH_RANGE, "Upper edge of the passband"),
+        ):
+            column = self._column(columns)
+            self._spacer(column)
+            self._band[name] = self._slider(column, label, name, *limits, BAND_STEP, "Hz", tip=tip)
+
+        column = self._column(columns)
+        link = self._check(column, "Link", "passband_link", glyph=False,
+                           tip="Lock the width and cut sharply outside it (adds about 40 ms delay)")
+        # The shift is not a setting of its own, it is read from the two cuts.
+        value = QLabel()
+        value.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        shift = ResetSlider(Qt.Orientation.Vertical)
+        shift.accent = QColor(self._accent)
+        shift.setMinimumHeight(260)
+        shift.setRange(SHIFT_RANGE[0] // BAND_STEP, SHIFT_RANGE[1] // BAND_STEP)
+        defaults = Settings()
+        shift.default = round((defaults.low_cut + defaults.high_cut) / 2 / BAND_STEP)
+        title = QLabel("Shift")
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        for widget in (shift, title):
+            widget.setToolTip("Move the whole passband up or down (needs Link)")
+        column.addWidget(self._glyph("shift", "passband_link"),
+                         alignment=Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(value)
+        column.addWidget(shift, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
+        column.addWidget(title)
+        self._band["shift"] = (shift, value)
+
+        for name, (slider, _label) in self._band.items():
+            slider.fine = True
+            slider.valueChanged.connect(lambda position, key=name: self._move_band(key, position))
+        link.toggled.connect(shift.setEnabled)
+        shift.setEnabled(settings.passband_link)
+        self._set_band(settings.low_cut, settings.high_cut)
         return group
+
+    def _move_band(self, key: str, position: int) -> None:
+        """A passband slider moved: work out both cuts from it."""
+        s = self.pipeline.settings
+        value = position * BAND_STEP
+        width = s.high_cut - s.low_cut
+        if s.passband_link:
+            if key == "high_cut":
+                value -= width
+            elif key == "shift":
+                value -= width // (2 * BAND_STEP) * BAND_STEP
+            lowest = max(LOW_RANGE[0], HIGH_RANGE[0] - width)
+            low = min(max(value, lowest), LOW_RANGE[1], HIGH_RANGE[1] - width)
+            self._set_band(low, low + width)
+        elif key == "low_cut":
+            self._set_band(value, max(s.high_cut, value + MIN_WIDTH))
+        elif key == "high_cut":
+            low = max(min(s.low_cut, value - MIN_WIDTH), LOW_RANGE[0])
+            self._set_band(low, max(value, low + MIN_WIDTH))
+
+    def _set_band(self, low: float, high: float) -> None:
+        s = self.pipeline.settings
+        s.low_cut, s.high_cut = float(low), float(high)
+        offset = (high - low) // (2 * BAND_STEP) * BAND_STEP
+        for key, position, shown in (
+            ("low_cut", low, low),
+            ("high_cut", high, high),
+            ("shift", low + offset, (low + high) / 2),
+        ):
+            slider, label = self._band[key]
+            slider.blockSignals(True)
+            slider.setValue(round(position / BAND_STEP))
+            slider.blockSignals(False)
+            slider.update()
+            label.setText(f"{shown:g} Hz")
+        self._refresh_glyphs()
 
     def _build_noise(self) -> QGroupBox:
         group, columns = self._group("3 · Noise reduction")
@@ -652,10 +747,10 @@ class MainWindow(QMainWindow):
         self._update_summary()
 
     def _reset(self) -> None:
-        for slider in self._sliders:
-            slider.setValue(slider.default)
         for box in self._checks.values():
             box.setChecked(False)
+        for slider in self._sliders:
+            slider.setValue(slider.default)
 
     def _rescan(self) -> None:
         devices.rescan()

@@ -14,7 +14,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from qrmremover.dsp.pipeline import Settings, eq_gain_db, passband
+from qrmremover.dsp import passband
+from qrmremover.dsp.pipeline import Settings, eq_gain_db
 
 KEEP = QColor("#3ddc84")
 CUT = QColor("#ff5252")
@@ -158,12 +159,12 @@ def follow_level(c: Canvas, s: Settings) -> None:
 
 # -- passband -----------------------------------------------------------------
 
-BAND_F = np.linspace(0, 5000, 100)
+BAND_F = np.linspace(0, 5000, 250)
 
 
 def _band(c: Canvas, s: Settings, edge: float, outside: tuple[float, float]) -> None:
     c.shade(*outside, _faded(CUT, 60))
-    resp = passband(BAND_F, s.low_cut, s.high_cut)
+    resp = np.minimum(passband.response(BAND_F, s.low_cut, s.high_cut, s.passband_link), 1)
     c.line(list(zip(BAND_F / 5000, 0.1 + 0.8 * resp)), KEEP, 1.6)
     c.vline(edge / 5000, MARK)
 
@@ -174,6 +175,14 @@ def low_cut(c: Canvas, s: Settings) -> None:
 
 def high_cut(c: Canvas, s: Settings) -> None:
     _band(c, s, s.high_cut, (s.high_cut / 5000, 1))
+
+
+def shift(c: Canvas, s: Settings) -> None:
+    resp = np.minimum(passband.response(BAND_F, s.low_cut, s.high_cut, s.passband_link), 1)
+    c.line(list(zip(BAND_F / 5000, 0.08 + 0.55 * resp)), KEEP, 1.6)
+    c.line([(0.2, 0.86), (0.8, 0.86)], MARK, 1.6)
+    for tip, back in ((0.2, 0.28), (0.8, 0.72)):
+        c.line([(back, 0.96), (tip, 0.86), (back, 0.76)], MARK, 1.6)
 
 
 # -- tone ---------------------------------------------------------------------
@@ -258,7 +267,7 @@ DRAWERS: dict[str, Callable[[Canvas, Settings], None]] = {
     for f in (
         blanker, blanker_threshold, crash_limiter, crash_threshold_db, periodic_gate,
         auto_notch, noise_reduction, reduction_db, use_profile, follow_level,
-        low_cut, high_cut, contour_db, contour_hz, contour_width, treble_db,
+        low_cut, high_cut, shift, contour_db, contour_hz, contour_width, treble_db,
         leveler, leveler_strength, gain_db, bypass, removed_only,
     )
 }

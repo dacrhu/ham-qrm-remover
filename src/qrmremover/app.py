@@ -9,19 +9,19 @@ import numpy as np
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
-from qrmremover.dsp.pipeline import BLOCK, LATENCY, Pipeline, Settings
+from qrmremover.dsp.pipeline import BLOCK, Pipeline, Settings
 from qrmremover.dsp.resample import DEVICE_RATE
 
 
 def process_array(audio: np.ndarray, pipeline: Pipeline) -> np.ndarray:
     """Run 48 kHz mono audio through the chain; output is time aligned."""
-    total = len(audio) + LATENCY
+    total = len(audio) + pipeline.latency
     padded = np.zeros((total // BLOCK + 1) * BLOCK)
     padded[: len(audio)] = audio
     out = np.concatenate(
         [pipeline.process(padded[i : i + BLOCK]) for i in range(0, len(padded), BLOCK)]
     )
-    return out[LATENCY : LATENCY + len(audio)]
+    return out[pipeline.latency : pipeline.latency + len(audio)]
 
 
 def process_file(source: str, target: str, learn: float, depth: float) -> None:

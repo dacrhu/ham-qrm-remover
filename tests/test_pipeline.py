@@ -266,3 +266,38 @@ def test_leveler_lets_go_of_the_gain_in_a_long_pause():
     assert pipeline.leveler.gain_db > 3  # it was working during the over
     process_array(x[10 * FS:], pipeline)
     assert pipeline.leveler.gain_db < 0.5  # and the hiss is not left pumped up
+
+
+@pytest.mark.parametrize("width", [50.0, 80.0])
+def test_passband_narrows_to_one_ft8_signal(width):
+    pipeline = only(low_cut=1500 - width / 2, high_cut=1500 + width / 2)
+    t = np.arange(3 * FS) / FS
+
+    def gain_db(hz: float) -> float:
+        x = 0.1 * np.sin(2 * np.pi * hz * t)
+        return tone_level_db(process_array(x, pipeline), hz) + 20
+
+    assert gain_db(1500) > -1
+    for hz in (1400, 1600):  # the neighbouring signal
+        assert gain_db(hz) < -40
+
+
+def test_linked_passband_cuts_sharply():
+    pipeline = only(low_cut=370.0, high_cut=450.0, passband_link=True)
+    t = np.arange(3 * FS) / FS
+
+    def gain_db(hz: float) -> float:
+        x = 0.1 * np.sin(2 * np.pi * hz * t)
+        # Leave out the end: the tone stopping short is a click, not leakage.
+        return tone_level_db(process_array(x, pipeline)[:-FS // 2], hz) + 20
+
+    assert gain_db(410) > -1
+    for hz in (350, 470, 1500):  # 20 Hz outside the edges, and far away
+        assert gain_db(hz) < -70
+
+
+def test_linked_passband_keeps_bypass_and_removed_aligned():
+    x = noise(FS)
+    pipeline = Pipeline(Settings(bypass=True, passband_link=True))
+    y = process_array(x, pipeline)
+    np.testing.assert_allclose(y[:-pipeline.latency], x[:-pipeline.latency], atol=1e-6)
