@@ -554,7 +554,7 @@ class MainWindow(QMainWindow):
         column = self._column(columns)
         self._check(column, "Blanker", "blanker", glyph=False, tip="Impulse blanker")
         self._slider(column, "Threshold", "blanker_threshold", 3, 12, 0.5, "×", gate="blanker",
-                     tip="Blanker threshold (lower = stronger)")
+                     tip="Blanker threshold (lower = stronger; 5 or lower also limits pulse bursts)")
         column = self._column(columns)
         self._check(column, "Crash limiter", "crash_limiter", glyph=False,
                     tip="Static crash limiter (lightning)")

@@ -6,6 +6,7 @@ import pytest
 
 from qrmremover.app import process_array
 from qrmremover.audio.engine import BLOCK, LIMIT, PREFILL, OutputFifo
+from qrmremover.dsp import blanker
 from qrmremover.dsp.pipeline import LATENCY, Pipeline, Settings
 
 FS = 48_000
@@ -101,6 +102,34 @@ def test_blanker_removes_clicks():
     without = snr_db(reference, band_limited(clicked))
     with_blanker = snr_db(reference, process_array(clicked, only(blanker=True)))
     assert with_blanker - without > 8
+
+
+def test_blanker_turns_down_pulse_bursts():
+    hiss = noise(6 * FS, 0.01)
+    pulses = np.zeros(len(hiss))
+    for start in range(FS // 2, len(pulses) - FS // 10, FS // 5):
+        for k in range(3):
+            pulses[start + k * 126] = 2.0  # 2.6 ms apart, as heard on air
+    x = band_limited(hiss + pulses)
+
+    def peak(threshold):
+        y = process_array(x, only(blanker=True, blanker_threshold=threshold))
+        return np.percentile(np.abs(y[FS:]), 99.9)
+
+    assert peak(4) < 0.6 * peak(7)
+
+
+def test_pulse_limiter_spares_voice(monkeypatch):
+    x = speech(5) + noise(5 * FS, 0.003)
+    reference = band_limited(x)
+
+    def quality():
+        chain = only(blanker=True, blanker_threshold=4)
+        return snr_db(reference, process_array(x, chain))
+
+    with_limiter = quality()
+    monkeypatch.setattr(blanker, "PULSE_MAX_THRESHOLD", 0.0)
+    assert quality() - with_limiter < 1.0
 
 
 def test_blanker_leaves_clean_speech_alone():

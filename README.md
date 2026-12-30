@@ -11,6 +11,7 @@ speakers or headphones.
 | Disturbance | Stage |
 |---|---|
 | Electrical clicks, ignition pulses, short static spikes | **Impulse blanker**: detects what speech cannot predict and re-synthesises those samples |
+| Irregular bursts of short pulses, smeared by the SSB filter | **Impulse blanker** at threshold 5 or lower: also turns down what towers over the level around it |
 | Lightning crashes | **Static crash limiter**: ducks bursts that are louder than recent speech and spectrally flat |
 | Mains-synchronous buzz (50/60/100/120 Hz pulsed noise from power supplies, LED drivers, dimmers) | **Buzz gate**: learns the period and burst shape, flattens the bursts before noise reduction |
 | Hiss, atmospheric and steady electrical noise | **Noise reduction** (MMSE log-spectral amplitude) |
@@ -153,6 +154,11 @@ loudness stays where it was. No fading period needs to be set.
 
 Tuning: more **Depth** removes more noise but sounds more processed. If
 voices crackle, raise the blanker threshold.
+
+Against bursts of pulses (a rattle the radio's noise blanker can reduce) set
+the blanker **Threshold** to 5 or lower: about 4 is a good start. The lower it
+is, the more the pulses are turned down, and the more speech is affected.
+Above 5 this limiter is off.
 
 The radio's own noise blanker works on the wideband signal and handles
 impulses better than anything after the SSB filter can; use both.
